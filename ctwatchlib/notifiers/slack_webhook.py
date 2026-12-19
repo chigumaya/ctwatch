@@ -1,0 +1,45 @@
+from .. import http
+from ..common import log, utc_now
+from ..errors import ConfigError, CtwatchError, HttpError
+
+
+def _escape(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def format_message(domain, new_certs):
+    lines = [
+        "*[ctwatch] 新しい証明書を検出*",
+        f"ドメイン: `{_escape(domain)}`",
+        f"検出時刻: {utc_now()}",
+        "",
+    ]
+    for cert in new_certs:
+        cert_id = cert.get("id") or "?"
+        matches = cert.get("matches") or [cert.get("match") or ""]
+        san = ", ".join(_escape(m) for m in matches)
+        lines.extend(
+            [
+                f"• `{_escape(cert_id)}`",
+                f"  SAN: {san}",
+                f"  issuer: {_escape(cert.get('issuer') or 'unknown')}",
+                f"  serial: `{_escape(cert.get('serial_hex') or '?')}`",
+                f"  有効期間: {_escape(cert.get('not_before') or '?')}"
+                f" -> {_escape(cert.get('not_after') or '?')}",
+                f"  https://ctlogs.dev/cert/{_escape(cert_id)}",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def notify_domain(domain, new_certs, config):
+    if not config.slack_webhook_url:
+        raise ConfigError("CTWATCH_SLACK_WEBHOOK_URL is required for slack-webhook notifier")
+    payload = {"text": format_message(domain, new_certs)}
+    try:
+        http.request("POST", config.slack_webhook_url, json_body=payload, log=log)
+    except HttpError as e:
+        raise CtwatchError(f"failed to post Slack webhook: HTTP {e.status}") from None
+    except CtwatchError:
+        raise CtwatchError("failed to post Slack webhook: request error") from None
+    log(f"  notified slack webhook for {domain}")

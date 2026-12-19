@@ -1,0 +1,166 @@
+import os
+import re
+import urllib.parse
+
+from ..common import log, utc_now
+from ..errors import CtwatchError, HttpError
+from ..github import GitHubClient
+
+DOMAIN_MARKER_RE = re.compile(r"<!--\s*ctwatch-domain:\s*([^\s]+)\s*-->")
+PER_PAGE = 100
+MAX_PAGES = 10
+
+
+def _quote(value):
+    return urllib.parse.quote(value, safe="")
+
+
+def _ensure_label(client, label):
+    path = f"/repos/{client.repo}/labels/{_quote(label)}"
+    try:
+        client.request("GET", path)
+    except HttpError as e:
+        if e.status != 404:
+            raise
+        client.request(
+            "POST",
+            f"/repos/{client.repo}/labels",
+            json_body={
+                "name": label,
+                "color": "0E8A16",
+                "description": "ctwatch certificate alerts",
+            },
+        )
+
+
+def _load_issue_index(client, label):
+    issues = []
+    for page in range(1, MAX_PAGES + 1):
+        path = (
+            f"/repos/{client.repo}/issues?labels={_quote(label)}"
+            f"&state=all&per_page={PER_PAGE}&page={page}"
+        )
+        batch = client.request("GET", path).json()
+        if not isinstance(batch, list) or not batch:
+            break
+        issues.extend(batch)
+        if len(batch) < PER_PAGE:
+            break
+
+    grouped = {}
+    for issue in issues:
+        if issue.get("pull_request"):
+            continue
+        m = DOMAIN_MARKER_RE.search(issue.get("body") or "")
+        if m:
+            grouped.setdefault(m.group(1), []).append(issue)
+
+    duplicates = {
+        domain: sorted(i["number"] for i in items)
+        for domain, items in grouped.items()
+        if len(items) > 1
+    }
+    if duplicates:
+        log("WARNING: multiple ctwatch issues found for the same domain (using the lowest number):")
+        for domain in sorted(duplicates):
+            numbers = ", ".join(str(n) for n in duplicates[domain])
+            log(f"  {domain}: {numbers}")
+
+    index = {}
+    for domain, items in grouped.items():
+        best = min(items, key=lambda i: i["number"])
+        index[domain] = {
+            "number": best["number"],
+            "state": (best.get("state") or "open").lower(),
+        }
+    return index
+
+
+def _issue_body(domain):
+    return (
+        f"<!-- ctwatch-domain: {domain} -->\n"
+        f"# ctwatch: {domain}\n"
+        "\n"
+        "このissueは ctwatch による証明書監視の通知履歴です。"
+        "新しい証明書が検出されたときだけ自動でコメントされます。\n"
+        "\n"
+        f"- 監視対象: `{domain}`（サブドメインを含む）\n"
+        "- 設定ファイル: `domains.txt`\n"
+    )
+
+
+def _run_url():
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if server and repo and run_id:
+        return f"{server}/{repo}/actions/runs/{run_id}"
+    return ""
+
+
+def _comment_body(domain, certs, run_url):
+    lines = [
+        f"## 新しい証明書を検出 ({utc_now()})",
+        "",
+        f"ドメイン: `{domain}`",
+        "",
+    ]
+    if run_url:
+        lines.extend([f"実行: {run_url}", ""])
+    for cert in certs:
+        cert_id = cert.get("id") or "?"
+        matches = cert.get("matches") or [cert.get("match") or ""]
+        san = ", ".join(str(m) for m in matches)
+        lines.extend(
+            [
+                f"- [`{cert_id}`](https://ctlogs.dev/cert/{cert_id})",
+                f"  - SAN: {san}",
+                f"  - issuer: {cert.get('issuer') or 'unknown'}",
+                f"  - serial: `{cert.get('serial_hex') or '?'}`",
+                f"  - 有効期間: {cert.get('not_before') or '?'} -> {cert.get('not_after') or '?'}",
+            ]
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _create_issue(client, domain, label):
+    resp = client.request(
+        "POST",
+        f"/repos/{client.repo}/issues",
+        json_body={
+            "title": f"[ctwatch] {domain}",
+            "body": _issue_body(domain),
+            "labels": [label],
+        },
+    )
+    number = resp.json().get("number")
+    if not number:
+        raise CtwatchError(f"failed to create issue for {domain}")
+    return number
+
+
+def notify_domain(domain, new_certs, config):
+    client = GitHubClient(config)
+    label = config.issue_label
+    index = _load_issue_index(client, label)
+
+    entry = index.get(domain)
+    if entry is None:
+        _ensure_label(client, label)
+        number = _create_issue(client, domain, label)
+    else:
+        number = entry["number"]
+        if entry["state"] == "closed":
+            log(f"  reopening closed issue #{number}")
+            client.request(
+                "PATCH",
+                f"/repos/{client.repo}/issues/{number}",
+                json_body={"state": "open"},
+            )
+
+    client.request(
+        "POST",
+        f"/repos/{client.repo}/issues/{number}/comments",
+        json_body={"body": _comment_body(domain, new_certs, _run_url())},
+    )
+    log(f"  notified issue #{number}")

@@ -1,0 +1,145 @@
+import html
+import xml.etree.ElementTree as ET
+
+from ..common import atomic_write_bytes, log, utc_now
+
+ATOM_NS = "http://www.w3.org/2005/Atom"
+FEED_ID = "urn:ctwatch:feed"
+FEED_TITLE = "ctwatch certificate alerts"
+
+ET.register_namespace("", ATOM_NS)
+
+
+def _q(tag):
+    return f"{{{ATOM_NS}}}{tag}"
+
+
+def _escape(value):
+    return html.escape(str(value))
+
+
+def _summary_html(domain, cert):
+    matches = cert.get("matches") or [cert.get("match") or ""]
+    san = ", ".join(str(m) for m in matches)
+    items = [
+        ("SAN", _escape(san)),
+        ("issuer", _escape(cert.get("issuer") or "unknown")),
+        ("serial", f"<code>{_escape(cert.get('serial_hex') or '?')}</code>"),
+        (
+            "有効期間",
+            f"{_escape(cert.get('not_before') or '?')} -> {_escape(cert.get('not_after') or '?')}",
+        ),
+    ]
+    lines = [f"<p>ドメイン: <code>{_escape(domain)}</code></p>", "<ul>"]
+    lines.extend(f"<li>{label}: {value}</li>" for label, value in items)
+    lines.append("</ul>")
+    return "\n".join(lines)
+
+
+def _new_entry(domain, cert, now):
+    cert_id = str(cert.get("id") or "unknown")
+    entry_id = f"urn:ctwatch:cert:{domain}:{cert_id}"
+    entry = ET.Element(_q("entry"))
+    ET.SubElement(entry, _q("id")).text = entry_id
+    ET.SubElement(entry, _q("title")).text = f"[ctwatch] {domain}: {cert_id}"
+    ET.SubElement(entry, _q("updated")).text = now
+    ET.SubElement(
+        entry,
+        _q("link"),
+        {
+            "rel": "alternate",
+            "type": "text/html",
+            "href": f"https://ctlogs.dev/cert/{cert_id}",
+        },
+    )
+    ET.SubElement(entry, _q("summary"), {"type": "html"}).text = _summary_html(domain, cert)
+    return entry, entry_id
+
+
+def _new_feed(now):
+    root = ET.Element(_q("feed"))
+    ET.SubElement(root, _q("id")).text = FEED_ID
+    ET.SubElement(root, _q("title")).text = FEED_TITLE
+    ET.SubElement(root, _q("updated")).text = now
+    author = ET.SubElement(root, _q("author"))
+    ET.SubElement(author, _q("name")).text = "ctwatch"
+    return ET.ElementTree(root)
+
+
+def _load_feed(path):
+    if not path.exists():
+        return None
+    try:
+        tree = ET.parse(path)
+    except (ET.ParseError, OSError) as e:
+        log(f"WARNING: invalid existing feed {path}; starting a new feed: {e}")
+        return None
+    if tree.getroot().tag != _q("feed"):
+        log(f"WARNING: invalid existing feed {path}; starting a new feed")
+        return None
+    return tree
+
+
+def _entries(root):
+    return [child for child in list(root) if child.tag == _q("entry")]
+
+
+def _entry_ids(entries):
+    ids = set()
+    for entry in entries:
+        value = entry.findtext(_q("id"))
+        if value:
+            ids.add(value)
+    return ids
+
+
+def _insert_entries(root, new_entries):
+    children = list(root)
+    index = len(children)
+    for i, child in enumerate(children):
+        if child.tag == _q("entry"):
+            index = i
+            break
+    for offset, entry in enumerate(new_entries):
+        root.insert(index + offset, entry)
+
+
+def _write_feed(path, tree):
+    ET.indent(tree, space="  ")
+    data = ET.tostring(tree.getroot(), encoding="utf-8", xml_declaration=True) + b"\n"
+    atomic_write_bytes(path, data)
+
+
+def notify_domain(domain, new_certs, config):
+    path = config.feed_file
+    now = utc_now()
+    tree = _load_feed(path)
+    if tree is None:
+        tree = _new_feed(now)
+    root = tree.getroot()
+
+    existing = _entries(root)
+    seen = _entry_ids(existing)
+    new_entries = []
+    for cert in new_certs:
+        entry, entry_id = _new_entry(domain, cert, now)
+        if entry_id in seen:
+            continue
+        seen.add(entry_id)
+        new_entries.append(entry)
+
+    if not new_entries:
+        log(f"  atom feed already has these entries ({path})")
+        return
+
+    updated = root.find(_q("updated"))
+    if updated is None:
+        updated = ET.SubElement(root, _q("updated"))
+    updated.text = now
+
+    _insert_entries(root, new_entries)
+    for old in _entries(root)[config.feed_max_entries:]:
+        root.remove(old)
+
+    _write_feed(path, tree)
+    log(f"  wrote {len(new_entries)} atom entry(ies) to {path}")

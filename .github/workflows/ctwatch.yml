@@ -1,0 +1,47 @@
+name: ctlog watch
+
+on:
+#  schedule:
+#    # 匿名APIは1日200リクエストまでなので監視頻度・件数に注意
+#    - cron: '50 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_notify:
+        description: '通知テスト（ctwatch-notify-test.invalid のissueにテストコメント。状態は変更しません）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: ctwatch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ctwatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CTWATCH_REPO: ${{ github.repository }}
+          CTWATCH_STORAGE: github-artifacts
+          CTWATCH_NOTIFIER: github-issue
+          CTWATCH_TEST_NOTIFY: ${{ inputs.test_notify }}
+        run: python3 ctwatch.py
+
+      # 途中で失敗しても、通知済みドメインの状態を次回に引き継ぐ
+      - name: Upload state artifact
+        if: ${{ always() && !inputs.test_notify }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctwatch-state
+          path: state/certs.json
+          retention-days: 90
+          if-no-files-found: warn
