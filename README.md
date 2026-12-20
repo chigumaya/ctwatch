@@ -4,6 +4,26 @@
 
 CTログを監視するスクリプト。小規模向け。
 
+### できること
+
+- 監視対象ドメイン名についての証明書が発行されたことの検知・通知
+
+### できないこと
+
+- リアルタイム監視
+  - 一定間隔ごとの監視であり、CTログに登録された瞬間に検知するようなしくみではない
+  - 必要なら[Gungnir](https://github.com/g0ldencybersec/gungnir)、[CertStream](https://certstream.calidog.io/)などが対応しているのでそちらを利用すべし
+- ドメイン名以外の情報(組織名やIPアドレス証明書など)にもとづく証明書発行の検知
+- 意図した証明書発行と意図しない証明書発行の区別
+  - 「証明書が発行された」という事実のみを監視し、それが意図されたものかどうかは判断しない
+- サーバにインストールした証明書の更新検知
+  - あくまで「発行された証明書」をCTログで監視するものであり、webサーバに適切にデプロイされたかどうかを監視するものではない
+- 発行されなかった証明書取得試行
+  - 第三者が不正に証明書を取得しようと試みたもののCAにより拒否されたようなものはCTログに記載されないので検知もされない
+  - DNS CAAレコードでiodefタグを記載しておけば通知されるかもしれない
+- 証明書の失効検知
+  - 期限切れやCRL/OCSPなどへの登録を監視するものではない
+
 ## しくみ
 
 1. cron、systemd-timer、github workflowなどからスクリプトを起動
@@ -42,9 +62,11 @@ CTログを監視するスクリプト。小規模向け。
 - 指定したドメイン名のサブドメインも自動的に監視対象になる
 - ASCIIドメイン名のみ対応（IDNドメインはpunycodeに変換して記載）
 
+ドメイン名以外の監視には非対応。
+
 ### 2. 実行用シェルスクリプトを作成
 
-環境変数で利用するプラグインその他を設定して`ctwatch.py`を起動するラッパースクリプトを書く。
+利用するプラグインその他を環境変数で設定して`ctwatch.py`を起動するラッパースクリプトを書く。
 
 ```
 % cp ctwatch.sh.sample ctwatch.sh
@@ -87,6 +109,7 @@ python3 ctwatch.py
 | `CTWATCH_MAX_RETRIES` | `4` | API リクエストの最大試行回数 |
 | `CTWATCH_TEST_NOTIFY` | `false` | `true` で通知テストモード（状態は変更しない） |
 | `CTWATCH_TEST_NOTIFY_DOMAIN` | `ctwatch-notify-test.invalid` | 通知テストで使うドメイン |
+| `CTWATCH_NOTIFY_BASELINE` | `true` | 初回検出時（ベースライン）に既存証明書も通知する |
 | `CTWATCH_REPO` | `$GITHUB_REPOSITORY` | GitHub リポジトリ（`github-issue` / `github-artifacts` で必要） |
 | `CTWATCH_ISSUE_LABEL` | `ctwatch` | `github-issue` で使うラベル |
 | `CTWATCH_SLACK_WEBHOOK_URL` | （空） | `slack-webhook` で必要 |
@@ -95,7 +118,9 @@ python3 ctwatch.py
 
 ## スケジュール実行の例
 
-以下の例では1時間に1回起動しているが、実行間隔はそれぞれの環境に合わせて修正すべし。なお、`fetcher`で利用している`ctlogs.dev`のAPIは1日200回までの呼び出し制限があることに注意(1時間に1回の実行の場合、8ドメインの監視で192回/日でほぼ上限)。
+以下の例では1時間に1回起動しているが、実行間隔はそれぞれの環境に合わせて修正すべし。
+
+なお、`fetcher`で利用している`ctlogs.dev`のAPIは1日200回までの呼び出し制限があることに注意(1時間に1回の実行の場合、8ドメインの監視で192回/日でほぼ上限)。
 
 ### cron
 
@@ -146,7 +171,7 @@ loginctl enable-linger "$USER"   # ログインしていなくても実行する
 
 ### launchd（macOS）
 
-`launchd`経由で起動される場合、Homebrewで実行ファイルがインストールされるディレクトリがPATHに含まれないので、`ctwatch.sh`ではpython3をフルパス指定しておくのがよい。
+`launchd`経由で起動される場合、Homebrewで実行ファイルがインストールされるディレクトリ(`/opt/homebrew/bin`)がPATHに含まれないので、`ctwatch.sh`ではpython3をフルパス指定しておくのがよい。
 
 `~/Library/LaunchAgents/com.example.ctwatch.plist`（`/path/to/ctwatch` を実際のディレクトリに置き換える）:
 
@@ -196,7 +221,7 @@ launchctl print gui/$(id -u)/com.example.ctwatch
 
 ### ローカルで監視し、RSSリーダーに通知する
 
-環境変数の設定は不要(すべてデフォルトのまま)。生成されたAtomファイルをwebサーバにデプロイする必要がある。
+環境変数の設定は不要(すべてデフォルトのまま)。初回実行で既存証明書のエントリが入った`ctwatch.atom`が作成される。生成されたAtomファイルをwebサーバにデプロイする必要がある。
 
 ```sh
 #!/bin/sh
@@ -209,7 +234,7 @@ scp ctwatch.atom webserver:/path/to/atom/
 
 ### ローカルで監視し、slackに通知する
 
-事前にslack側でincoming webhookを受け取れるように設定して、通知先URLを発行しておく([参考](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/))。
+事前にslack側でincoming webhookを受け取れるように設定し、通知先URLを発行しておく([参考](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/))。
 
 ```sh
 #!/bin/sh
@@ -218,9 +243,11 @@ export CTWATCH_SLACK_WEBHOOK_URL='https://hooks.slack.com/services/...'
 python3 ctwatch.py
 ```
 
+初回実行時は各ドメインの既存証明書が通知される（`export CTWATCH_NOTIFY_BASELINE=false` で抑制可能）。
+
 この場合、`chmod 700 ctwatch.sh`して他人からの読み取り権限を落としておくべし(URLがバレると赤の他人がslackにメッセージを送信できてしまうので)。
 
-### ローカルで監視し、GitHub Issueで通知する
+### ローカルで監視し、GitHubでissueを更新する
 
 事前に `gh auth login`で認証トークンをローカルに保存しておく。
 
@@ -231,11 +258,40 @@ export CTWATCH_REPO=OWNER/REPO
 python3 ctwatch.py
 ```
 
-github側で通知設定しておけばメールやスマホアプリなどで通知を受け取れる。slackbotなども利用可能。
+さらに、issueが更新されたことを通知する設定をしておくとよい。
+
+#### メールやスマホアプリで通知
+
+[公式ドキュメント参照](https://docs.github.com/ja/subscriptions-and-notifications/get-started/configuring-notifications)。
+
+#### slackで通知
+
+githubの公式slack bot を通知先チャンネルに招待し、リポジトリをsubscribeする。
+
+```
+/invite @github
+/github subscribe OWNER/REPO issues comments:"#ctwatch-alerts" +label:"ctwatch"
+```
+
+- `issues` … issue作成時のカードを出す（コメントのスレッドの親になる）
+- `comments` … issueコメントを通知
+- `comments:"#ctwatch-alerts"` … スレッドだけでなくチャンネルにもブロードキャスト
+- `+label:"ctwatch"` … `ctwatch`ラベルのissueだけに限定
+
+`/github subscribe list features` で反映を確認。
+
+[参考](https://docs.github.com/ja/integrations/how-tos/slack)
+
+#### AIエージェントで通知
+
+1. お手元のMuseくん(あるいはその他の常駐型AIエージェント)をgithubと連携する
+2. 「作成したリポジトリのissueが更新されてたら教えて」とお願いする
+
+詳しい方法はMuseくんに聞けば教えてくれるはず。
 
 ### GitHub Actionsで動かす(サーバレス監視)
 
-このリポジトリをforkし、`domains.txt`を修正してcommit、pushする。
+まず、このリポジトリをforkし、`domains.txt`を修正してcommit、pushする。
 
 `ctwatch.sh`を作成するかわりに、`.github/workflows/ctwatch.yml`で環境変数を設定する。
 
@@ -254,7 +310,7 @@ github issueではなくslackに通知を飛ばす場合は
 ```diff
 -          CTWATCH_NOTIFIER: github-issue
 +          CTWATCH_NOTIFIER: slack-webhook
-+          CTWATCH_SLACK_WEBHOOK_URL:  ${{ secrets.SLACK_WEBHOOK_URL }}
++          CTWATCH_SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 ```
 のように修正し、Settings → Secrets and variables → Actions → New repository secret で `SLACK_WEBHOOK_URL` を設定する。
 
@@ -265,11 +321,10 @@ github actionsでは`atom-feed`は対応していない。
 ```yaml
 on:
 #  schedule:
-#    # 匿名APIは1日200リクエストまでなので監視頻度・件数に注意
 #    - cron: '50 * * * *'
 ```
 
-しかし、現在github actionsのスケジュール実行は指定時刻に起動しないことが常態化しているので、起動だけはローカルのcronから`gh workflow run`で呼び出したほうが確実。
+しかし、現在github actionsのスケジュール実行は指定時刻に起動しないことが常態化しているので、起動だけはローカルのcronから`gh workflow run`で呼び出すほうが確実。
 
 ```cron
 50 * * * * cd /path/to/ctwatch && gh workflow run ctwatch.yml
@@ -278,11 +333,13 @@ on:
 systemd timerを使う場合は`OnCalendar=*-*-* *:50:00`と`ExecStart=/usr/bin/gh workflow run ctwatch.yml`を設定する。
 
 メモ:
-- リポジトリのvisibilityはprivateを推奨
-  - publicは60日間動きがないとスケジュール実行が自動停止するため([参考](https://docs.github.com/ja/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule))
-  - ローカルのcronから`gh workflow run`する場合は関係ないのでどちらでもよい
-- ワークフローには `contents: read` / `actions: read` / `issues: write` 権限が必要
-
+- 以下の理由により、privateリポジトリを推奨
+  - publicリポジトリは60日間動きがないとスケジュール実行が自動停止する([参考](https://docs.github.com/ja/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule))
+  - publicだと第三者にissueが更新されて無用な通知が発生する可能性がある
+- 初回実行時は各ドメインの既存証明書が通知される（`CTWATCH_NOTIFY_BASELINE: "false"` で抑制可能）
+- `ctwatch.yml`を変更していない場合、artifactの保存期間は90日
+  - この期間が過ぎると状態が削除され、次は初回実行と同じ扱いになる
+  - 変更する場合は`retention-days:`で設定
 
 ## 通知テスト
 
@@ -307,14 +364,14 @@ GitHub Actions の場合は Actions → `ctlog watch` → Run workflow → `test
 - Slack webhook の場合はダミーメッセージが投稿される
 - 確認後、テスト用の issue やフィード内のテストエントリは削除してよい
 
-
-## プラグインの追加方法
+## 内部仕様
+### プラグインの追加方法
 
 `ctwatchlib/{fetchers,storages,notifiers}/` に Python モジュールを追加し、環境変数で指定する。プラグイン名のハイフンはアンダースコアに変換されてモジュール名になる（例: `my-notifier` → `notifiers/my_notifier.py`）。
 
 共通の設定オブジェクトは `ctwatchlib.config.Config`、エラーは `ctwatchlib.errors.CtwatchError` 系を使う。
 
-### fetcher
+#### fetcher
 
 ```python
 def fetch_domain_certs(domain, config):
@@ -323,7 +380,7 @@ def fetch_domain_certs(domain, config):
     失敗時は CtwatchError を送出する。"""
 ```
 
-### storage
+#### storage
 
 ```python
 def restore(config):
@@ -336,11 +393,15 @@ def save(config):
 
 `localfile` は両方とも何もしない（状態ファイルを直接読み書きするため）。`github-artifacts` は `restore` のみ実装している。
 
-### notifier
+#### notifier
 
 ```python
 def notify_domain(domain, new_certs, config):
     """domain の新規証明書リスト new_certs を通知する。
+    失敗時は CtwatchError を送出する。"""
+
+def prepare(config):  # 任意
+    """実行開始時に通知先を初期化する（例: atom-feed の空フィード作成）。
     失敗時は CtwatchError を送出する。"""
 ```
 
@@ -348,7 +409,7 @@ def notify_domain(domain, new_certs, config):
 
 GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitlab_artifacts.py` を追加して環境変数で選ぶだけでよく、既存プラグインの変更は不要。
 
-## 状態管理
+### 状態管理
 
 `state/certs.json` の形式:
 
@@ -365,22 +426,24 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 }
 ```
 
-- 初回に見つけたドメインはベースラインとして記録し、通知しない
+- 初回に見つけたドメインはベースラインとして記録する。`CTWATCH_NOTIFY_BASELINE=true`（デフォルト）なら既存証明書を1回通知し、`false` なら通知しない（証明書が0件のときは通知しない）
 - 2回目以降は証明書 `id` の集合を比較し、新しい `id` だけを通知する
 - 通知に成功したドメインから順に状態を保存するため、途中で失敗しても通知済みのドメインは次回重複通知されない
 - `github-artifacts` の保持期間はワークフローの `retention-days: 90`。90 日以上実行されないと状態が消え、ベースラインから再開する
 
-## Atom フィード通知の仕組み
+### Atom フィード通知のしくみ
 
 - 出力先は `CTWATCH_FEED_FILE`（デフォルトはカレントディレクトリの `ctwatch.atom`）
 - Atom 1.0 形式。新しい証明書1つにつき1エントリを追記する
+- 実行開始時に `ctwatch.atom` がなければ、エントリ0件の有効な Atom フィードを作成する（証明書が0件でも URL を購読できる）
+- 初回実行時は既存証明書がベースラインとしてエントリ出力される（`CTWATCH_NOTIFY_BASELINE=false` の場合はエントリを追加しない）
 - エントリ ID は `urn:ctwatch:cert:{domain}:{cert_id}`。同じドメイン・同じ証明書のエントリは重複追加しない
 - 新しいエントリを先頭に追加し、`CTWATCH_FEED_MAX_ENTRIES` を超えた古いエントリから削除する
 - 既存のフィードが壊れている場合は警告ログを出して新しいフィードで置き換える
 - フィードの Web サーバへの配置や配信設定はスクリプトでは行わないので、必要に応じて cron やデプロイスクリプトを用意する
 - フィードは通知の出力であり、監視状態（`state/certs.json`）とは別物。フィードを消しても既知の証明書は再通知されない
 
-## GitHub Issue 通知の仕組み
+### GitHub Issue 通知の仕組み
 
 - `ctwatch` ラベルを自動作成して使う（`CTWATCH_ISSUE_LABEL` で変更可能）
 - ドメインごとに issue を1つ作成し、本文の `<!-- ctwatch-domain: example.com -->` で対応付ける
@@ -393,7 +456,14 @@ issue の更新を Slack / メール / GitHub アプリで受け取るには、G
 
 ## 注意点
 
-- `ctlogs.dev` の匿名 API は 1日200リクエスト、1時間100リクエスト、同時1リクエスト、1クエリ最大10ページの制限がある。監視ドメイン数と実行頻度はこの範囲に収めること（例: 1時間ごと・8ドメインで 192 リクエスト/日）
+- `ctlogs.dev` の匿名APIの上限は1日200リクエスト、1時間100リクエスト、同時1リクエスト、1クエリ最大10ページ
+  - 監視ドメイン数と実行頻度はこの範囲に収めること(例: 1時間ごと、8ドメインで192リクエスト/日)
+  - ひとつのドメイン名で多数の証明書が発行されている場合、ページネーションされて複数回のAPI呼び出しが必要になることがあり、その場合は1時間あたり1回、8ドメインでも上限を越える可能性がある
+  - 回数はIPアドレスごとにカウントされてる(?)
+  - 匿名API呼び出しではなく、有料/無料のAPIキーを取得すれば上限は緩和される
+    - ただし、無料キーは非商用のみ
+    - 仮に有料/無料のAPIキーを取得しても、現時点では`ctwatchlib/fetchers/ctlogs_dev.py`の方が対応していないので使えない
+  - [詳細](https://api.ctlogs.dev/#auth)
 - API が 429 / 5xx を返した場合は `Retry-After` ヘッダを尊重してリトライする（最大 `CTWATCH_MAX_RETRIES` 回）
 - ドメインは ASCII の通常の DNS 名のみ対応（IDN は punycode 変換して記載）
 - GitHub Artifacts へのアップロードは REST API ではできないため、`github-artifacts` の保存はワークフローの `actions/upload-artifact` ステップが担当する
@@ -405,3 +475,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 `tests/mock_server.py` が ctlogs.dev API・GitHub API・Slack webhook を模擬する。標準ライブラリのみで動作する。
+
+## ライセンス
+
+MIT

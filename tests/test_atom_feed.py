@@ -46,6 +46,7 @@ class AtomFeedNotifierTest(unittest.TestCase):
         self.assertEqual(config.notifier, "atom-feed")
         self.assertEqual(config.feed_file, Path("ctwatch.atom"))
         self.assertEqual(config.feed_max_entries, 100)
+        self.assertTrue(config.notify_baseline)
 
     def test_creates_feed_with_one_entry_per_cert(self):
         certs = [
@@ -84,6 +85,20 @@ class AtomFeedNotifierTest(unittest.TestCase):
 
         second_summary = entries[1].findtext(q("summary"))
         self.assertIn("SAN: example.com, api.example.com", second_summary)
+
+    def test_prepare_creates_empty_feed_only_when_missing(self):
+        atom_feed.prepare(self.config)
+        root, entries = self.parse_feed()
+        self.assertEqual(root.findtext(q("id")), "urn:ctwatch:feed")
+        self.assertEqual(entries, [])
+
+        with redirect_stderr(io.StringIO()):
+            atom_feed.notify_domain(
+                "example.com", [make_cert("cert-1", "example.com")], self.config
+            )
+        atom_feed.prepare(self.config)
+        _, entries = self.parse_feed()
+        self.assertEqual(len(entries), 1)
 
     def test_appends_newest_first_and_truncates(self):
         config = self._config(CTWATCH_FEED_MAX_ENTRIES=2)

@@ -84,6 +84,10 @@ def run(config):
     storage.restore(config)
     state = _load_state(config.state_file)
 
+    prepare = getattr(notifier, "prepare", None)
+    if prepare:
+        prepare(config)
+
     for domain in domains:
         log(f"Checking {domain}")
         try:
@@ -103,7 +107,18 @@ def run(config):
                     _persist(config, state, storage)
                     raise
         else:
-            log("  no previous state; recording baseline")
+            baseline_certs = _new_certificates(None, certs) if config.notify_baseline else []
+            if baseline_certs:
+                log(
+                    f"  no previous state; notifying {len(baseline_certs)} baseline certificate(s)"
+                )
+                try:
+                    notifier.notify_domain(domain, baseline_certs, config)
+                except CtwatchError:
+                    _persist(config, state, storage)
+                    raise
+            else:
+                log("  no previous state; recording baseline")
 
         state["domains"][domain] = {"checked_at": utc_now(), "certs": certs}
         _persist(config, state, storage)

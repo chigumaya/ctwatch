@@ -49,6 +49,7 @@ class Config:
     max_retries: int
     test_notify: bool
     test_notify_domain: str
+    notify_baseline: bool
     repo: str
     issue_label: str
     slack_webhook_url: str
@@ -82,6 +83,7 @@ class Config:
             max_retries=max_retries,
             test_notify=_env_bool(e, "CTWATCH_TEST_NOTIFY", False),
             test_notify_domain=_env(e, "CTWATCH_TEST_NOTIFY_DOMAIN", "") or "ctwatch-notify-test.invalid",
+            notify_baseline=_env_bool(e, "CTWATCH_NOTIFY_BASELINE", True),
             repo=_first(e, ("CTWATCH_REPO", "GITHUB_REPOSITORY")),
             issue_label=_env(e, "CTWATCH_ISSUE_LABEL", "") or "ctwatch",
             slack_webhook_url=_env(e, "CTWATCH_SLACK_WEBHOOK_URL"),

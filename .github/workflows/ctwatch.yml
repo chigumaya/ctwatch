@@ -2,7 +2,6 @@ name: ctlog watch
 
 on:
 #  schedule:
-#    # 匿名APIは1日200リクエストまでなので監視頻度・件数に注意
 #    - cron: '50 * * * *'
   workflow_dispatch:
     inputs:

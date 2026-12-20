@@ -110,6 +110,15 @@ def _write_feed(path, tree):
     atomic_write_bytes(path, data)
 
 
+def prepare(config):
+    """Create an empty feed when missing so the URL exists from the first run."""
+    path = config.feed_file
+    if path.exists():
+        return
+    _write_feed(path, _new_feed(utc_now()))
+    log(f"  created empty atom feed at {path}")
+
+
 def notify_domain(domain, new_certs, config):
     path = config.feed_file
     now = utc_now()

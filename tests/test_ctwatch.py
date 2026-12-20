@@ -36,6 +36,7 @@ class CtwatchTest(unittest.TestCase):
             "CTWATCH_MAX_RETRIES": "1",
             "CTWATCH_NOTIFIER": "github-issue",
             "CTWATCH_FEED_FILE": str(self.tmp / "ctwatch.atom"),
+            "CTWATCH_NOTIFY_BASELINE": "false",
         }
         self.write_domains(["example.com"])
 
@@ -112,6 +113,64 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(self.mock.comments[0]["issue"], self.mock.issues[0]["number"])
         self.assertIn("cert-y", self.mock.comments[0]["body"])
 
+    def test_baseline_notifies_by_default(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch(CTWATCH_NOTIFY_BASELINE=None)
+
+        self.assertEqual(len(self.mock.issues), 1)
+        self.assertEqual(self.mock.issues[0]["title"], "[ctwatch] example.com")
+        self.assertEqual(len(self.mock.comments), 1)
+        self.assertIn("cert-1", self.mock.comments[0]["body"])
+        self.assertIn("cert-1", self.state_json()["domains"]["example.com"]["certs"])
+
+    def test_baseline_without_certs_does_not_notify(self):
+        self.mock.ctlogs["example.com"] = []
+        self.run_ctwatch(CTWATCH_NOTIFY_BASELINE=None)
+
+        self.assertEqual(self.mock.issues, [])
+        self.assertEqual(self.mock.comments, [])
+
+    def test_baseline_notify_failure_is_retried(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.mock.comments_fail_after = 0
+
+        self.run_ctwatch(expect=1, CTWATCH_NOTIFY_BASELINE=None)
+        self.assertNotIn("example.com", self.state_json()["domains"])
+
+        self.mock.comments_fail_after = None
+        self.run_ctwatch(CTWATCH_NOTIFY_BASELINE=None)
+        self.assertEqual(len(self.mock.comments), 1)
+        self.assertIn("cert-1", self.mock.comments[0]["body"])
+
+    def test_slack_baseline_notifies(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch(
+            CTWATCH_NOTIFY_BASELINE=None,
+            CTWATCH_NOTIFIER="slack-webhook",
+            CTWATCH_GITHUB_TOKEN=None,
+            CTWATCH_REPO=None,
+        )
+
+        self.assertEqual(len(self.mock.slack), 1)
+        self.assertIn("cert-1", self.mock.slack[0]["text"])
+
+    def test_atom_feed_is_created_when_no_certs(self):
+        atom = "{http://www.w3.org/2005/Atom}"
+        self.mock.ctlogs["example.com"] = []
+        self.run_ctwatch(
+            CTWATCH_NOTIFIER=None,
+            CTWATCH_GITHUB_TOKEN=None,
+            CTWATCH_REPO=None,
+            CTWATCH_NOTIFY_BASELINE="false",
+        )
+
+        feed = Path(self.base_env["CTWATCH_FEED_FILE"])
+        self.assertTrue(feed.exists())
+        root = ET.parse(feed).getroot()
+        self.assertEqual(root.tag, f"{atom}feed")
+        self.assertEqual(root.findall(f"{atom}entry"), [])
+        self.assertIsNotNone(root.findtext(f"{atom}updated"))
+
     def test_no_diff_no_notification(self):
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
         self.run_ctwatch()
@@ -178,11 +237,20 @@ class CtwatchTest(unittest.TestCase):
             "CTWATCH_NOTIFIER": None,
             "CTWATCH_GITHUB_TOKEN": None,
             "CTWATCH_REPO": None,
+            "CTWATCH_NOTIFY_BASELINE": None,
         }
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
         self.run_ctwatch(**github_free)
         feed = Path(self.base_env["CTWATCH_FEED_FILE"])
-        self.assertFalse(feed.exists())
+        self.assertTrue(feed.exists())
+
+        root = ET.parse(feed).getroot()
+        entries = root.findall(f"{atom}entry")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(
+            entries[0].findtext(f"{atom}title"),
+            "[ctwatch] example.com: cert-1",
+        )
 
         self.mock.ctlogs["example.com"].append(make_cert("cert-2", "api.example.com"))
         self.run_ctwatch(**github_free)
@@ -190,10 +258,12 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(self.mock.issues, [])
         root = ET.parse(feed).getroot()
         entries = root.findall(f"{atom}entry")
-        self.assertEqual(len(entries), 1)
         self.assertEqual(
-            entries[0].findtext(f"{atom}title"),
-            "[ctwatch] example.com: cert-2",
+            [entry.findtext(f"{atom}title") for entry in entries],
+            [
+                "[ctwatch] example.com: cert-2",
+                "[ctwatch] example.com: cert-1",
+            ],
         )
 
     def test_slack_webhook_notifier_without_github(self):
