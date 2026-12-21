@@ -24,16 +24,27 @@ jobs:
   watch:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout ctwatch
+        uses: actions/checkout@v4
+        with:
+          repository: chigumaya/ctwatch
+          ref: main
+          path: ctwatch
+
+      - name: Checkout monitor repository
+        uses: actions/checkout@v4
+        with:
+          path: monitor
 
       - name: Run ctwatch
+        working-directory: monitor
         env:
           GH_TOKEN: ${{ github.token }}
           CTWATCH_REPO: ${{ github.repository }}
           CTWATCH_STORAGE: github-artifacts
           CTWATCH_NOTIFIER: github-issue
           CTWATCH_TEST_NOTIFY: ${{ inputs.test_notify }}
-        run: python3 ctwatch.py
+        run: python3 ../ctwatch/ctwatch.py
 
       # 途中で失敗しても、通知済みドメインの状態を次回に引き継ぐ
       - name: Upload state artifact
@@ -41,6 +52,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ctwatch-state
-          path: state/certs.json
+          path: monitor/state/certs.json
           retention-days: 90
           if-no-files-found: warn

@@ -294,22 +294,45 @@ githubの公式slack bot を通知先チャンネルに招待し、リポジト�
 
 ### GitHub Actionsで動かす(サーバレス監視)
 
-まず、このリポジトリをforkし、`domains.txt`を修正してcommit、pushする。
+1. 監視用のリポジトリを作成する
+2. `domains.txt`と`.github/workflows/ctwatch.yml`をcommit、pushする
+    - `domains.txt`は前述の1行1ドメイン名の形式で作成
+    - `ctwatch.yml`はこのリポジトリ(`chigumaya/ctwatch`)に含まれるものを自分の環境にあわせて修正
+    - `ctwatch.py`や`ctwatchlib/`などのスクリプト類は実行時に取得されるので不要、`ctwatch.sh`も不要
 
-`ctwatch.sh`を作成するかわりに、`.github/workflows/ctwatch.yml`で環境変数を設定する。
+`ctwatch.yml`の 修正ポイントは以下のとおり。
+
+#### 実行スクリプトの取得元
+
+```yaml
+      - name: Checkout ctwatch
+        uses: actions/checkout@v4
+        with:
+          repository: chigumaya/ctwatch
+          ref: main
+          path: ctwatch
+```
+
+スクリプトを取得するリポジトリを`repository:`で、タグやコミットSHAを`ref:`で指定する。
+
+この例のままだと `chigumaya/ctwatch` の更新に自動で追従してしまうので、避けたい場合はSHA固定を推奨。
+
+#### 通知設定
 
 ```yaml
       - name: Run ctwatch
+        working-directory: monitor
         env:
           GH_TOKEN: ${{ github.token }}
           CTWATCH_REPO: ${{ github.repository }}
           CTWATCH_STORAGE: github-artifacts
           CTWATCH_NOTIFIER: github-issue
           CTWATCH_TEST_NOTIFY: ${{ inputs.test_notify }}
-        run: python3 ctwatch.py
+        run: python3 ../ctwatch/ctwatch.py
 ```
 
-github issueではなくslackに通知を飛ばす場合は
+github issueではなくslackに通知を飛ばす場合は、
+
 ```diff
 -          CTWATCH_NOTIFIER: github-issue
 +          CTWATCH_NOTIFIER: slack-webhook
@@ -317,7 +340,11 @@ github issueではなくslackに通知を飛ばす場合は
 ```
 のように修正し、Settings → Secrets and variables → Actions → New repository secret で `SLACK_WEBHOOK_URL` を設定する。
 
-github actionsでは`atom-feed`は対応していない。
+初回実行時は各ドメインの既存証明書が通知される。`CTWATCH_NOTIFY_BASELINE: "false"` を追加すると、初回実行時の通知は抑制され、更新が検知されたときにはじめて通知される。
+
+`atom-feed`は対応していない。
+
+#### スケジュール実行
 
 以下のコメント部分を有効にすると、定時実行もgithub actions内で完結する。
 
@@ -330,7 +357,7 @@ on:
 しかし、現在github actionsのスケジュール実行は指定時刻に起動しないことが常態化しているので、起動だけはローカルのcronから`gh workflow run`で呼び出すほうが確実。
 
 ```cron
-50 * * * * cd /path/to/ctwatch && gh workflow run ctwatch.yml
+50 * * * * cd /path/to/monitor-repo && gh workflow run ctwatch.yml
 ```
 
 systemd timerを使う場合は`OnCalendar=*-*-* *:50:00`と`ExecStart=/usr/bin/gh workflow run ctwatch.yml`を設定する。
@@ -339,7 +366,6 @@ systemd timerを使う場合は`OnCalendar=*-*-* *:50:00`と`ExecStart=/usr/bin/
 - 以下の理由により、privateリポジトリを推奨
   - publicリポジトリは60日間動きがないとスケジュール実行が自動停止する([参考](https://docs.github.com/ja/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule))
   - publicだと第三者にissueが更新されて無用な通知が発生する可能性がある
-- 初回実行時は各ドメインの既存証明書が通知される（`CTWATCH_NOTIFY_BASELINE: "false"` で抑制可能）
 - `ctwatch.yml`を変更していない場合、artifactの保存期間は90日
   - この期間が過ぎると状態が削除され、次は初回実行と同じ扱いになる
   - 変更する場合は`retention-days:`で設定
