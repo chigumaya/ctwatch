@@ -1,13 +1,15 @@
 import json
 import os
 import re
+import stat
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .errors import ConfigError
+from .errors import ConfigError, CtwatchError
 
-_DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
 
 def log(*args):
@@ -20,20 +22,68 @@ def utc_now():
 
 def normalize_domain_line(line):
     rest = line.split("#", 1)[0]
-    return "".join(rest.split()).lower().rstrip(".")
+    return rest.strip().lower().rstrip(".")
 
 
 def validate_domain(domain, source="domain list"):
-    if not domain or not _DOMAIN_RE.match(domain) or ".." in domain or len(domain) > 253:
+    valid = bool(domain) and len(domain) <= 253
+    if valid:
+        labels = domain.split(".")
+        valid = all(len(label) <= 63 and _LABEL_RE.match(label) for label in labels)
+    if not valid:
         raise ConfigError(f"invalid domain in {source}: {domain!r}")
+
+
+def validate_state(state, source="state"):
+    if not isinstance(state, dict) or not isinstance(state.get("domains"), dict):
+        raise CtwatchError(f"invalid state: {source}")
+    for domain, entry in state["domains"].items():
+        if not isinstance(entry, dict):
+            raise CtwatchError(f"invalid state for domain {domain!r}: {source}")
+        certs = entry.get("certs")
+        if certs is None:
+            continue
+        if not isinstance(certs, dict):
+            raise CtwatchError(f"invalid certs for domain {domain!r}: {source}")
+        for cert_id, cert in certs.items():
+            if not isinstance(cert, dict):
+                raise CtwatchError(
+                    f"invalid cert {cert_id!r} for domain {domain!r}: {source}"
+                )
+
+
+def _target_file_mode(path):
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        pass
+    umask = os.umask(0)
+    os.umask(umask)
+    return 0o666 & ~umask
 
 
 def atomic_write_bytes(path, data):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    tmp_name = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mode = _target_file_mode(path)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+        )
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(data)
+        os.replace(tmp_name, path)
+        tmp_name = None
+    except OSError as e:
+        raise CtwatchError(f"failed to write {path}: {e}") from e
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def atomic_write_json(path, data):

@@ -9,16 +9,39 @@ from ..github import GitHubClient
 DOMAIN_MARKER_RE = re.compile(r"<!--\s*ctwatch-domain:\s*([^\s]+)\s*-->")
 PER_PAGE = 100
 MAX_PAGES = 10
+_MD_ESCAPE_RE = re.compile(r"([\\`*_\[\]<>#|])")
 
 
 def _quote(value):
     return urllib.parse.quote(value, safe="")
 
 
+def _single_line(value):
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
+
+
+def _md(value):
+    return _MD_ESCAPE_RE.sub(r"\\\1", _single_line(value))
+
+
+def _code(value):
+    text = _single_line(value)
+    if not text:
+        return "`?`"
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _cert_url(cert_id):
+    return "https://ctlogs.dev/cert/" + _quote(str(cert_id))
+
+
 def _ensure_label(client, label):
     path = f"/repos/{client.repo}/labels/{_quote(label)}"
     try:
-        client.request("GET", path)
+        client.get(path)
     except HttpError as e:
         if e.status != 404:
             raise
@@ -40,8 +63,10 @@ def _load_issue_index(client, label):
             f"/repos/{client.repo}/issues?labels={_quote(label)}"
             f"&state=all&per_page={PER_PAGE}&page={page}"
         )
-        batch = client.request("GET", path).json()
-        if not isinstance(batch, list) or not batch:
+        batch = client.get(path).json()
+        if not isinstance(batch, list):
+            raise CtwatchError("invalid issue list response from GitHub API")
+        if not batch:
             break
         issues.extend(batch)
         if len(batch) < PER_PAGE:
@@ -113,11 +138,11 @@ def _comment_body(domain, certs, run_url):
         san = ", ".join(str(m) for m in matches)
         lines.extend(
             [
-                f"- [`{cert_id}`](https://ctlogs.dev/cert/{cert_id})",
-                f"  - SAN: {san}",
-                f"  - issuer: {cert.get('issuer') or 'unknown'}",
-                f"  - serial: `{cert.get('serial_hex') or '?'}`",
-                f"  - 有効期間: {cert.get('not_before') or '?'} -> {cert.get('not_after') or '?'}",
+                f"- [{_code(cert_id)}]({_cert_url(cert_id)})",
+                f"  - SAN: {_code(san)}",
+                f"  - issuer: {_code(cert.get('issuer') or 'unknown')}",
+                f"  - serial: {_code(cert.get('serial_hex') or '?')}",
+                f"  - 有効期間: {_code((cert.get('not_before') or '?') + ' -> ' + (cert.get('not_after') or '?'))}",
             ]
         )
     return "\n".join(lines) + "\n"
@@ -133,7 +158,8 @@ def _create_issue(client, domain, label):
             "labels": [label],
         },
     )
-    number = resp.json().get("number")
+    body = resp.json()
+    number = body.get("number") if isinstance(body, dict) else None
     if not number:
         raise CtwatchError(f"failed to create issue for {domain}")
     return number

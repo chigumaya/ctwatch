@@ -34,7 +34,12 @@ def _env_bool(env, name, default=False):
     raw = env.get(name)
     if raw is None or raw.strip() == "":
         return default
-    return raw.strip().lower() in ("1", "true", "yes")
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be a boolean (true/false): {raw!r}")
 
 
 @dataclass(frozen=True)

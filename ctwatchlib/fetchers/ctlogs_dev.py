@@ -3,7 +3,7 @@ import urllib.parse
 
 from .. import http
 from ..common import log
-from ..errors import HttpError
+from ..errors import CtwatchError, HttpError
 
 
 def _build_cert(row):
@@ -55,14 +55,33 @@ def fetch_domain_certs(domain, config):
             raise
 
         body = resp.json()
-        for row in body.get("rows") or []:
+        if not isinstance(body, dict):
+            raise CtwatchError(f"invalid API response for {domain}: expected a JSON object")
+        rows = body.get("rows")
+        if rows is None:
+            rows = []
+        if not isinstance(rows, list):
+            raise CtwatchError(f"invalid API response for {domain}: rows must be a list")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
             cert_id = row.get("id")
             if not cert_id:
                 continue
             certs[cert_id] = _build_cert(row)
 
-        has_next = body.get("has_next") is True
+        has_next = body.get("has_next", False)
+        if has_next is None:
+            has_next = False
+        if not isinstance(has_next, bool):
+            raise CtwatchError(
+                f"invalid API response for {domain}: has_next must be a boolean"
+            )
         next_cursor = body.get("next_cursor") or ""
+        if not isinstance(next_cursor, str):
+            raise CtwatchError(
+                f"invalid API response for {domain}: next_cursor must be a string"
+            )
         if not has_next or not next_cursor:
             break
         if page >= config.max_pages:

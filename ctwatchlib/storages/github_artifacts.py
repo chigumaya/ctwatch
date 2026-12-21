@@ -1,22 +1,50 @@
 import io
+import json
 import zipfile
 
 from .. import http
-from ..common import log
+from ..common import atomic_write_bytes, log, validate_state
 from ..errors import CtwatchError, HttpError
 from ..github import GitHubClient
 
 ARTIFACT_NAME = "ctwatch-state"
+PER_PAGE = 100
+MAX_PAGES = 100
+
+
+def _list_artifacts(client):
+    artifacts = []
+    page = 1
+    while True:
+        resp = client.get(
+            f"/repos/{client.repo}/actions/artifacts"
+            f"?name={ARTIFACT_NAME}&per_page={PER_PAGE}&page={page}"
+        )
+        body = resp.json()
+        if not isinstance(body, dict):
+            raise CtwatchError("invalid artifact list response")
+        batch = body.get("artifacts") or []
+        if not isinstance(batch, list):
+            raise CtwatchError("invalid artifact list response")
+        artifacts.extend(batch)
+        total = body.get("total_count")
+        if len(batch) < PER_PAGE:
+            break
+        if isinstance(total, int) and len(artifacts) >= total:
+            break
+        if page >= MAX_PAGES:
+            log(f"WARNING: artifact list exceeds {MAX_PAGES} pages; truncating")
+            break
+        page += 1
+    return artifacts
 
 
 def _latest_artifact(client):
-    resp = client.request(
-        "GET",
-        f"/repos/{client.repo}/actions/artifacts?name={ARTIFACT_NAME}&per_page=100",
-    )
-    artifacts = resp.json().get("artifacts") or []
+    artifacts = _list_artifacts(client)
     active = [
-        a for a in artifacts if not a.get("expired") and a.get("name") == ARTIFACT_NAME
+        a
+        for a in artifacts
+        if isinstance(a, dict) and not a.get("expired") and a.get("name") == ARTIFACT_NAME
     ]
     if not active:
         return None
@@ -35,7 +63,7 @@ def restore(config):
     log(f"Restoring artifact {artifact_id}")
     path = f"/repos/{client.repo}/actions/artifacts/{artifact_id}/zip"
     try:
-        resp = client.request("GET", path, allow_redirects=False)
+        resp = client.get(path, allow_redirects=False)
         data = resp.body
     except HttpError as e:
         if e.status not in (301, 302, 303, 307, 308):
@@ -43,7 +71,9 @@ def restore(config):
         location = e.headers.get("location")
         if not location:
             raise
-        data = http.request("GET", location, log=log).body
+        data = http.request(
+            "GET", location, max_retries=config.max_retries, log=log
+        ).body
 
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -58,8 +88,13 @@ def restore(config):
     except zipfile.BadZipFile as e:
         raise CtwatchError(f"invalid artifact zip {artifact_id}: {e}") from e
 
-    config.state_file.parent.mkdir(parents=True, exist_ok=True)
-    config.state_file.write_bytes(content)
+    try:
+        state = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise CtwatchError(f"artifact {artifact_id} contains invalid certs.json: {e}") from e
+    validate_state(state, f"artifact {artifact_id}")
+
+    atomic_write_bytes(config.state_file, content)
 
 
 def save(config):

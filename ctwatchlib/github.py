@@ -23,8 +23,10 @@ class GitHubClient:
 
     def _gh_auth_token(self):
         try:
-            proc = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
-        except FileNotFoundError:
+            proc = subprocess.run(
+                ["gh", "auth", "token"], capture_output=True, text=True, timeout=10
+            )
+        except (OSError, subprocess.TimeoutExpired):
             return ""
         if proc.returncode != 0:
             return ""
@@ -49,5 +51,13 @@ class GitHubClient:
             headers=headers,
             json_body=json_body,
             max_retries=max_retries,
+            allow_redirects=allow_redirects,
+        )
+
+    def get(self, path, *, allow_redirects=True):
+        return self.request(
+            "GET",
+            path,
+            max_retries=self.config.max_retries,
             allow_redirects=allow_redirects,
         )

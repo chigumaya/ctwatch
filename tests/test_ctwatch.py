@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shutil
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -469,6 +471,206 @@ class CtwatchTest(unittest.TestCase):
         self.run_ctwatch()
 
         self.assertIn("example.com", self.state_json()["domains"])
+
+    def test_transient_empty_response_keeps_known_certs(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.mock.ctlogs["example.com"] = []
+        self.run_ctwatch()
+        state = self.state_json()
+        self.assertIn("cert-1", state["domains"]["example.com"]["certs"])
+
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+        self.assertEqual(self.mock.comments, [])
+
+    def test_invalid_api_json_is_reported_as_error(self):
+        self.mock.ctlogs_bad_json.add("example.com")
+
+        proc = self.run_ctwatch(expect=1)
+
+        self.assertIn("ERROR: invalid JSON response", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(self.mock.issues, [])
+
+    def test_github_artifacts_latest_is_found_across_pages(self):
+        prev_state = {
+            "domains": {
+                "example.com": {
+                    "checked_at": "2026-01-01T00:00:00Z",
+                    "certs": {"cert-1": make_cert("cert-1", "example.com")},
+                }
+            }
+        }
+        latest_state = {
+            "domains": {
+                "example.com": {
+                    "checked_at": "2026-03-01T00:00:00Z",
+                    "certs": {
+                        "cert-1": make_cert("cert-1", "example.com"),
+                        "cert-2": make_cert("cert-2", "example.com"),
+                    },
+                }
+            }
+        }
+        self.mock.add_artifact(prev_state, created_at="2026-01-01T00:00:00Z")
+        for i in range(100):
+            self.mock.add_artifact(
+                {"domains": {}},
+                expired=True,
+                created_at=f"2026-01-02T00:00:{i:02d}Z",
+            )
+        self.mock.add_artifact(latest_state, created_at="2026-03-01T00:00:00Z")
+        self.mock.ctlogs["example.com"] = [
+            make_cert("cert-1", "example.com"),
+            make_cert("cert-2", "example.com"),
+        ]
+
+        self.run_ctwatch(CTWATCH_STORAGE="github-artifacts")
+
+        self.assertEqual(self.mock.comments, [])
+        self.assertIn("cert-2", self.state_json()["domains"]["example.com"]["certs"])
+
+    def test_corrupt_artifact_does_not_overwrite_state(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("certs.json", "{not json")
+        self.mock.add_artifact(zip_bytes=buf.getvalue())
+        state_file = Path(self.base_env["CTWATCH_STATE_FILE"])
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        original = '{"domains": {"keep.example": {"certs": {}}}}'
+        state_file.write_text(original, encoding="utf-8")
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        proc = self.run_ctwatch(expect=1, CTWATCH_STORAGE="github-artifacts")
+
+        self.assertIn("invalid certs.json", proc.stderr)
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original)
+        self.assertEqual(self.mock.issues, [])
+
+    def test_duplicate_domains_are_fetched_once(self):
+        self.write_domains(["example.com", "EXAMPLE.COM."])
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        proc = self.run_ctwatch()
+
+        self.assertIn("WARNING: duplicate domain", proc.stderr)
+        self.assertEqual(self.mock.ctlogs_requests.count("example.com"), 1)
+
+    def test_comment_escapes_untrusted_values(self):
+        cert = make_cert("cert-1", "example.com")
+        cert["issuer"] = "Bad <script>\n\n- https://evil.example\n@here"
+        cert["matches"] = ["exa`mple.com", "<evil>"]
+        cert["serial_hex"] = "ab`cd"
+        cert["not_before"] = "2026-01-01T00:00:00Z\n@here"
+        self.mock.ctlogs["example.com"] = [cert]
+
+        self.run_ctwatch(CTWATCH_NOTIFY_BASELINE=None)
+
+        body = self.mock.comments[0]["body"]
+        self.assertIn(
+            "issuer: `Bad <script> - https://evil.example @here`", body
+        )
+        self.assertNotIn("\n- https://evil.example", body)
+        self.assertNotIn("\n@here", body)
+        self.assertIn("``exa`mple.com, <evil>``", body)
+        self.assertIn("``ab`cd``", body)
+
+    def test_invalid_state_shape_is_reported_as_error(self):
+        state_file = Path(self.base_env["CTWATCH_STATE_FILE"])
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(
+            json.dumps({"domains": {"example.com": {"certs": ["cert-1"]}}}),
+            encoding="utf-8",
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        proc = self.run_ctwatch(expect=1)
+
+        self.assertIn("ERROR: invalid certs for domain 'example.com'", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(self.mock.ctlogs_requests, [])
+
+    def test_invalid_state_shape_artifact_is_rejected(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "certs.json",
+                json.dumps({"domains": {"example.com": {"certs": ["cert-1"]}}}),
+            )
+        self.mock.add_artifact(zip_bytes=buf.getvalue())
+        state_file = Path(self.base_env["CTWATCH_STATE_FILE"])
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        original = '{"domains": {}}'
+        state_file.write_text(original, encoding="utf-8")
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        proc = self.run_ctwatch(expect=1, CTWATCH_STORAGE="github-artifacts")
+
+        self.assertIn("invalid certs for domain 'example.com'", proc.stderr)
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original)
+
+    def test_invalid_api_rows_shape_is_reported_as_error(self):
+        self.mock.ctlogs_bad_shape.add("example.com")
+
+        proc = self.run_ctwatch(expect=1)
+
+        self.assertIn("ERROR: invalid API response", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_old_absent_cert_is_pruned(self):
+        old_cert = make_cert("old", "example.com", not_before="2019-01-01T00:00:00Z")
+        old_cert["not_after"] = "2019-06-01T00:00:00Z"
+        recent_cert = make_cert("recent", "example.com")
+        recent_cert["not_after"] = "2027-01-01T00:00:00Z"
+        state_file = Path(self.base_env["CTWATCH_STATE_FILE"])
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(
+            json.dumps(
+                {
+                    "domains": {
+                        "example.com": {
+                            "checked_at": "2026-01-01T00:00:00Z",
+                            "certs": {"old": old_cert, "recent": recent_cert},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.mock.ctlogs["example.com"] = []
+
+        self.run_ctwatch()
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertNotIn("old", certs)
+        self.assertIn("recent", certs)
+
+    def test_old_cert_returned_by_api_is_kept(self):
+        old_cert = make_cert("old", "example.com", not_before="2019-01-01T00:00:00Z")
+        old_cert["not_after"] = "2019-06-01T00:00:00Z"
+        state_file = Path(self.base_env["CTWATCH_STATE_FILE"])
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(
+            json.dumps(
+                {
+                    "domains": {
+                        "example.com": {
+                            "checked_at": "2026-01-01T00:00:00Z",
+                            "certs": {"old": old_cert},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.mock.ctlogs["example.com"] = [old_cert]
+
+        self.run_ctwatch()
+
+        self.assertIn("old", self.state_json()["domains"]["example.com"]["certs"])
+        self.assertEqual(self.mock.comments, [])
 
 
 if __name__ == "__main__":

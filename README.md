@@ -61,6 +61,7 @@ CTログを監視するスクリプト。小規模向け。
 
 - 1行1ドメイン名、`#` ではじまる行はコメント
 - 指定したドメイン名のサブドメインも自動的に監視対象になる
+- 重複するドメインは警告を出して無視される
 - ASCIIドメイン名のみ対応（IDNドメインはpunycodeに変換して記載）
 
 ドメイン名以外の監視には非対応。
@@ -116,6 +117,8 @@ python3 ctwatch.py
 | `CTWATCH_SLACK_WEBHOOK_URL` | （空） | `slack-webhook` で必要 |
 | `CTWATCH_GITHUB_TOKEN` | `$GH_TOKEN` / `$GITHUB_TOKEN` | GitHub トークン（未設定なら `gh auth token`） |
 | `CTWATCH_GITHUB_API_URL` | `$GITHUB_API_URL` / `https://api.github.com` | GitHub API のベース URL（GHE やテスト用） |
+
+`CTWATCH_TEST_NOTIFY` と `CTWATCH_NOTIFY_BASELINE` は `true` / `false` / `1` / `0` / `yes` / `no` / `on` / `off`（大文字小文字不問）を受け付け、それ以外の値はエラーになります。
 
 ## スケジュール実行の例
 
@@ -428,6 +431,8 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 
 - 初回に見つけたドメインはベースラインとして記録する。`CTWATCH_NOTIFY_BASELINE=true`（デフォルト）なら既存証明書を1回通知し、`false` なら通知しない（証明書が0件のときは通知しない）
 - 2回目以降は証明書 `id` の集合を比較し、新しい `id` だけを通知する
+- 状態には過去に確認した証明書を保持するため、API が一時的に不完全な結果を返しても既知の証明書が再通知されることはない
+- API から返されなくなった証明書は、有効期限切れから90日後に状態から削除される（API から返されている証明書は期限切れでも保持する）
 - 通知に成功したドメインから順に状態を保存するため、途中で失敗しても通知済みのドメインは次回重複通知されない
 - `github-artifacts` の保持期間はワークフローの `retention-days: 90`。90 日以上実行されないと状態が消え、ベースラインから再開する
 
@@ -464,7 +469,8 @@ issue の更新を Slack / メール / GitHub アプリで受け取るには、G
     - ただし、無料キーは非商用のみ
     - 仮に有料/無料のAPIキーを取得しても、現時点では`ctwatchlib/fetchers/ctlogs_dev.py`の方が対応していないので使えない
   - [詳細](https://api.ctlogs.dev/#auth)
-- API が 429 / 5xx を返した場合は `Retry-After` ヘッダを尊重してリトライする（最大 `CTWATCH_MAX_RETRIES` 回）
+- API が 429 / 5xx を返した場合は `Retry-After` ヘッダ（秒数・HTTP-date）を尊重してリトライする。通信エラー時は試行回数に応じた間隔（5秒 × 試行回数）でリトライする（最大 `CTWATCH_MAX_RETRIES` 回、待機は最大300秒）
+  - リトライ対象は ctlogs.dev API と GitHub API の GET リクエスト（artifact ダウンロードのリダイレクト先 URL を含む）。GitHub の POST / PATCH は通知の重複を避けるためリトライしない
 - ドメインは ASCII の通常の DNS 名のみ対応（IDN は punycode 変換して記載）
 - GitHub Artifacts へのアップロードは REST API ではできないため、`github-artifacts` の保存はワークフローの `actions/upload-artifact` ステップが担当する
 

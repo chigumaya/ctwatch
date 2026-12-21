@@ -25,6 +25,9 @@ def make_cert(cert_id, domain, not_before="2026-01-01T00:00:00Z", matches=None):
     }
 
 
+_UNSET = object()
+
+
 def make_state_zip(state_json):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -37,6 +40,8 @@ class MockState:
         self.ctlogs = {}
         self.paged = {}
         self.ctlogs_fail = set()
+        self.ctlogs_bad_json = set()
+        self.ctlogs_requests = []
         self.labels = []
         self.issues = []
         self.comments = []
@@ -49,6 +54,7 @@ class MockState:
         self.slack_status = 200
         self.next_issue_number = 1
         self.next_artifact_id = 1000
+        self.ctlogs_bad_shape = set()
 
     def add_issue(self, domain, number=None, state="OPEN", labels=None):
         if number is None:
@@ -66,17 +72,22 @@ class MockState:
 
     def add_artifact(
         self,
-        state_json,
+        state_json=_UNSET,
         name="ctwatch-state",
         expired=False,
         created_at="2026-01-01T00:00:00Z",
+        zip_bytes=None,
     ):
+        if zip_bytes is None:
+            if state_json is _UNSET:
+                raise ValueError("state_json or zip_bytes is required")
+            zip_bytes = make_state_zip(state_json)
         artifact = {
             "id": self.next_artifact_id,
             "name": name,
             "expired": expired,
             "created_at": created_at,
-            "zip": make_state_zip(state_json),
+            "zip": zip_bytes,
         }
         self.next_artifact_id += 1
         self.artifacts.append(artifact)
@@ -159,6 +170,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ctlogs_get(self, path, query):
         domain = unquote(path[len("/ctlogs/v1/subdomains/"):])
+        self.mock.ctlogs_requests.append(domain)
+        if domain in self.mock.ctlogs_bad_json:
+            self._send(200, b"<html>oops</html>", content_type="text/html")
+            return
+        if domain in self.mock.ctlogs_bad_shape:
+            self._send_json(200, {"rows": {}})
+            return
         if domain in self.mock.rate_limit_once:
             self.mock.rate_limit_once.remove(domain)
             self._send(429, b'{"error": "rate limited"}', headers={"Retry-After": "1"})
@@ -215,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/repos/[^/]+/[^/]+/actions/artifacts$", rest)
         if match:
             name = query.get("name", [None])[0]
+            per_page = int(query.get("per_page", ["30"])[0])
+            page = int(query.get("page", ["1"])[0])
             artifacts = [
                 {
                     "id": a["id"],
@@ -225,7 +245,14 @@ class Handler(BaseHTTPRequestHandler):
                 for a in self.mock.artifacts
                 if name is None or a["name"] == name
             ]
-            self._send_json(200, {"total_count": len(artifacts), "artifacts": artifacts})
+            start = (page - 1) * per_page
+            self._send_json(
+                200,
+                {
+                    "total_count": len(artifacts),
+                    "artifacts": artifacts[start:start + per_page],
+                },
+            )
             return
 
         match = re.match(r"^/repos/[^/]+/[^/]+/labels/(.+)$", rest)

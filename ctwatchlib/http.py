@@ -1,13 +1,17 @@
+import http.client
 import json
 import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Dict, NamedTuple
 
 from .errors import CtwatchError, HttpError
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+MAX_RETRY_WAIT = 300
 
 
 class Response(NamedTuple):
@@ -16,7 +20,10 @@ class Response(NamedTuple):
     headers: Dict[str, str]
 
     def json(self):
-        return json.loads(self.body.decode("utf-8"))
+        try:
+            return json.loads(self.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as e:
+            raise CtwatchError(f"invalid JSON response: {e}") from e
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -30,9 +37,22 @@ def _default_log(message):
 
 def _retry_wait(attempt, headers):
     retry_after = (headers.get("retry-after") or "").strip()
-    if retry_after.isdigit() and int(retry_after) > 0:
-        return int(retry_after)
-    return attempt * 5
+    if retry_after.isdigit():
+        wait = int(retry_after)
+        if wait > 0:
+            return min(wait, MAX_RETRY_WAIT)
+    elif retry_after:
+        try:
+            parsed = parsedate_to_datetime(retry_after)
+        except (TypeError, ValueError):
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            wait = int((parsed - datetime.now(timezone.utc)).total_seconds())
+            if wait > 0:
+                return min(wait, MAX_RETRY_WAIT)
+    return min(attempt * 5, MAX_RETRY_WAIT)
 
 
 def _lower_headers(headers):
@@ -67,7 +87,10 @@ def request(
             with opener.open(req, timeout=timeout) as resp:
                 return Response(resp.status, resp.read(), _lower_headers(resp.headers))
         except urllib.error.HTTPError as e:
-            err_body = e.read()
+            try:
+                err_body = e.read()
+            except (OSError, http.client.HTTPException):
+                err_body = b""
             err_headers = _lower_headers(e.headers)
             if e.code in RETRYABLE_STATUS and attempt < max_retries:
                 wait = _retry_wait(attempt, err_headers)
@@ -81,11 +104,12 @@ def request(
                 body=err_body,
                 headers=err_headers,
             ) from None
-        except urllib.error.URLError as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             if attempt < max_retries:
                 wait = attempt * 5
                 log(f"API request error; retrying in {wait}s ({attempt}/{max_retries})")
                 time.sleep(wait)
                 attempt += 1
                 continue
-            raise CtwatchError(f"request error for {method} {url}: {e.reason}") from None
+            reason = getattr(e, "reason", None) or str(e)
+            raise CtwatchError(f"request error for {method} {url}: {reason}") from None
