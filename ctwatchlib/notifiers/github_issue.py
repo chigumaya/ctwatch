@@ -2,7 +2,7 @@ import os
 import re
 import urllib.parse
 
-from ..common import log, utc_now
+from ..common import log, utc_now, warn
 from ..errors import CtwatchError, HttpError
 from ..github import GitHubClient
 
@@ -86,10 +86,13 @@ def _load_issue_index(client, label):
         if len(items) > 1
     }
     if duplicates:
-        log("WARNING: multiple ctwatch issues found for the same domain (using the lowest number):")
+        lines = [
+            "multiple ctwatch issues found for the same domain (using the lowest number):"
+        ]
         for domain in sorted(duplicates):
             numbers = ", ".join(str(n) for n in duplicates[domain])
-            log(f"  {domain}: {numbers}")
+            lines.append(f"  {domain}: {numbers}")
+        warn("\n".join(lines))
 
     index = {}
     for domain, items in grouped.items():

@@ -82,7 +82,7 @@ CTログを監視するスクリプト。小規模向け。
 #!/bin/sh
 export CTWATCH_NOTIFIER=...
 export CTWATCH_xxx=...
-python3 ctwatch.py
+python3 ctwatch.py "$@"
 ```
 
 設定する環境変数については後述。
@@ -95,7 +95,17 @@ python3 ctwatch.py
 
 一般ユーザ権限で動かすべし(root権限不要)。これも詳細は後述。
 
-## 設定（環境変数）
+## オプションと環境変数
+
+```console
+% python3 ctwatch.py [options]
+```
+
+現時点で指定可能なオプションはひとつだけ。
+
+- `-v` / `--verbose`: 冗長ログを出力する(無指定時は警告・エラーのみ)
+
+それ以外の設定はすべて環境変数を使っておこなう。
 
 | 変数 | デフォルト | 説明 |
 |---|---|---|
@@ -118,7 +128,7 @@ python3 ctwatch.py
 | `CTWATCH_GITHUB_TOKEN` | `$GH_TOKEN` / `$GITHUB_TOKEN` | GitHub トークン（未設定なら `gh auth token`） |
 | `CTWATCH_GITHUB_API_URL` | `$GITHUB_API_URL` / `https://api.github.com` | GitHub API のベース URL（GHE やテスト用） |
 
-`CTWATCH_TEST_NOTIFY` と `CTWATCH_NOTIFY_BASELINE` は `true` / `false` / `1` / `0` / `yes` / `no` / `on` / `off`（大文字小文字不問）を受け付け、それ以外の値はエラーになります。
+`CTWATCH_TEST_NOTIFY` と `CTWATCH_NOTIFY_BASELINE` は `true` / `false` / `1` / `0` / `yes` / `no` / `on` / `off`（大文字小文字不問）を受け付け、それ以外の値はエラーになる。
 
 ## スケジュール実行の例
 

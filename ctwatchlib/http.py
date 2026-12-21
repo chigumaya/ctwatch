@@ -1,6 +1,5 @@
 import http.client
 import json
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -8,6 +7,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, NamedTuple
 
+from .common import log as _info
 from .errors import CtwatchError, HttpError
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
@@ -32,7 +32,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _default_log(message):
-    print(message, file=sys.stderr)
+    _info(message)
 
 
 def _retry_wait(attempt, headers):

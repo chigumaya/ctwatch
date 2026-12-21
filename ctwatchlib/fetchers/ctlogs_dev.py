@@ -2,7 +2,7 @@ import json
 import urllib.parse
 
 from .. import http
-from ..common import log
+from ..common import error, log, warn
 from ..errors import CtwatchError, HttpError
 
 
@@ -51,7 +51,7 @@ def fetch_domain_certs(domain, config):
         except HttpError as e:
             detail = _error_detail(e.body)
             if detail:
-                log(f"API error HTTP {e.status}: {detail} ({url})")
+                error(f"API error HTTP {e.status}: {detail} ({url})")
             raise
 
         body = resp.json()
@@ -85,7 +85,7 @@ def fetch_domain_certs(domain, config):
         if not has_next or not next_cursor:
             break
         if page >= config.max_pages:
-            log(f"WARNING: {domain} has more than {config.max_pages} pages; truncating")
+            warn(f"{domain} has more than {config.max_pages} pages; truncating")
             break
         cursor = next_cursor
 

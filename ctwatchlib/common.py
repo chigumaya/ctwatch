@@ -10,10 +10,26 @@ from pathlib import Path
 from .errors import ConfigError, CtwatchError
 
 _LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+_verbose = False
+
+
+def set_verbose(enabled):
+    global _verbose
+    _verbose = bool(enabled)
 
 
 def log(*args):
-    print(*args, file=sys.stderr)
+    """Informational log. Suppressed unless verbose mode is enabled."""
+    if _verbose:
+        print(*args, file=sys.stderr)
+
+
+def warn(*args):
+    print("WARNING:", *args, file=sys.stderr)
+
+
+def error(*args):
+    print("ERROR:", *args, file=sys.stderr)
 
 
 def utc_now():

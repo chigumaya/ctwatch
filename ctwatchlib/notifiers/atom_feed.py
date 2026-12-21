@@ -1,7 +1,7 @@
 import html
 import xml.etree.ElementTree as ET
 
-from ..common import atomic_write_bytes, log, utc_now
+from ..common import atomic_write_bytes, log, utc_now, warn
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 FEED_ID = "urn:ctwatch:feed"
@@ -72,10 +72,10 @@ def _load_feed(path):
     try:
         tree = ET.parse(path)
     except (ET.ParseError, OSError) as e:
-        log(f"WARNING: invalid existing feed {path}; starting a new feed: {e}")
+        warn(f"invalid existing feed {path}; starting a new feed: {e}")
         return None
     if tree.getroot().tag != _q("feed"):
-        log(f"WARNING: invalid existing feed {path}; starting a new feed")
+        warn(f"invalid existing feed {path}; starting a new feed")
         return None
     return tree
 

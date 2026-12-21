@@ -46,15 +46,16 @@ class CtwatchTest(unittest.TestCase):
         lines = ["# test domains"] + list(domains)
         (self.tmp / "domains.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def run_ctwatch(self, expect=0, **env):
+    def run_ctwatch(self, expect=0, args=None, **env):
         full_env = dict(self.base_env)
         for key, value in env.items():
             if value is None:
                 full_env.pop(key, None)
             else:
                 full_env[key] = str(value)
+        command = [sys.executable, str(ROOT / "ctwatch.py"), *(args or [])]
         proc = subprocess.run(
-            [sys.executable, str(ROOT / "ctwatch.py")],
+            command,
             env=full_env,
             capture_output=True,
             text=True,
@@ -548,6 +549,21 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("invalid certs.json", proc.stderr)
         self.assertEqual(state_file.read_text(encoding="utf-8"), original)
         self.assertEqual(self.mock.issues, [])
+
+    def test_success_logs_are_silent_by_default(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        proc = self.run_ctwatch()
+
+        self.assertEqual(proc.stderr, "")
+
+    def test_verbose_flag_shows_progress_logs(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        proc = self.run_ctwatch(args=["-v"])
+
+        self.assertIn("Checking example.com", proc.stderr)
+        self.assertIn("State saved to", proc.stderr)
 
     def test_duplicate_domains_are_fetched_once(self):
         self.write_domains(["example.com", "EXAMPLE.COM."])

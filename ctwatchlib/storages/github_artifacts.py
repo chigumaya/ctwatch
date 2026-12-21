@@ -3,7 +3,7 @@ import json
 import zipfile
 
 from .. import http
-from ..common import atomic_write_bytes, log, validate_state
+from ..common import atomic_write_bytes, log, validate_state, warn
 from ..errors import CtwatchError, HttpError
 from ..github import GitHubClient
 
@@ -33,7 +33,7 @@ def _list_artifacts(client):
         if isinstance(total, int) and len(artifacts) >= total:
             break
         if page >= MAX_PAGES:
-            log(f"WARNING: artifact list exceeds {MAX_PAGES} pages; truncating")
+            warn(f"artifact list exceeds {MAX_PAGES} pages; truncating")
             break
         page += 1
     return artifacts

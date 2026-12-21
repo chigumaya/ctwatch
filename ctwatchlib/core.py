@@ -9,6 +9,7 @@ from .common import (
     utc_now,
     validate_domain,
     validate_state,
+    warn,
 )
 from .errors import ConfigError, CtwatchError
 
@@ -34,7 +35,7 @@ def _read_domains(path):
             continue
         validate_domain(domain, source=str(path))
         if domain in seen:
-            log(f"WARNING: duplicate domain in {path}: {domain}")
+            warn(f"duplicate domain in {path}: {domain}")
             continue
         seen.add(domain)
         domains.append(domain)
