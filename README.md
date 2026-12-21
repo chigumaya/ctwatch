@@ -238,7 +238,7 @@ WantedBy=timers.target
 
 ```sh
 #!/bin/sh
-python3 ctwatch.py
+python3 ctwatch.py "$@"
 # 生成されたAtomファイルをwebサーバにデプロイ(環境に応じて書き換える)
 scp ctwatch.atom webserver:/path/to/atom/
 ```
@@ -253,7 +253,7 @@ scp ctwatch.atom webserver:/path/to/atom/
 #!/bin/sh
 export CTWATCH_NOTIFIER=slack-webhook
 export CTWATCH_SLACK_WEBHOOK_URL='https://hooks.slack.com/services/...'
-python3 ctwatch.py
+python3 ctwatch.py "$@"
 ```
 
 初回実行時は各ドメインの既存証明書が通知される（`export CTWATCH_NOTIFY_BASELINE=false` で抑制可能）。
@@ -268,7 +268,7 @@ python3 ctwatch.py
 #!/bin/sh
 export CTWATCH_NOTIFIER=github-issue
 export CTWATCH_REPO=OWNER/REPO
-python3 ctwatch.py
+python3 ctwatch.py "$@"
 ```
 
 さらに、issueが更新されたことを通知する設定をしておくとよい。
@@ -484,7 +484,7 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - フィードの Web サーバへの配置や配信設定はスクリプトでは行わないので、必要に応じて cron やデプロイスクリプトを用意する
 - フィードは通知の出力であり、監視状態（`state/certs.json`）とは別物。フィードを消しても既知の証明書は再通知されない
 
-### GitHub Issue 通知の仕組み
+### GitHub Issue 通知のしくみ
 
 - `ctwatch` ラベルを自動作成して使う（`CTWATCH_ISSUE_LABEL` で変更可能）
 - ドメインごとに issue を1つ作成し、本文の `<!-- ctwatch-domain: example.com -->` で対応付ける
