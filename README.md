@@ -12,17 +12,18 @@ CTログを監視するスクリプト。小規模向け。
 
 - リアルタイム監視
   - 一定間隔ごとの監視であり、CTログに登録された瞬間に検知するようなしくみではない
-  - 必要なら[Gungnir](https://github.com/g0ldencybersec/gungnir)、[CertStream](https://certstream.calidog.io/)などが対応しているのでそちらを利用すべし
-- ドメイン名以外の情報(組織名やIPアドレス証明書など)にもとづく証明書発行の検知
+  - [Gungnir](https://github.com/g0ldencybersec/gungnir)、[CertStream](https://certstream.calidog.io/)などが対応しているので、必要ならそちらを利用すべし
+- ドメイン名以外の情報（組織名やIPアドレス証明書など）にもとづく証明書発行の検知
 - 意図した証明書発行と意図しない証明書発行の区別
-  - 「証明書が発行された」という事実のみを監視し、それが意図されたものかどうかは判断しない
+  - あくまで「証明書が発行された」という事実を監視するものであって、それが意図されたものかどうかは判断しない
+  - 最終的な目標はこの判断をおこなうことだが、その判断の前処理として証明書が発行された事実を知るために使うのがこのスクリプト
 - サーバにインストールした証明書の更新検知
-  - あくまで「発行された証明書」をCTログで監視するものであり、webサーバに適切にデプロイされたかどうかを監視するものではない
-- 発行されなかった証明書取得試行
-  - 第三者が不正に証明書を取得しようと試みたもののCAにより拒否されたようなものはCTログに記載されないので検知もされない
-  - DNS CAAレコードでiodefタグを記載しておけば通知されるかもしれない
-- 証明書の失効検知
-  - 期限切れやCRL/OCSPなどへの登録を監視するものではない
+  - あくまで「証明書が発行された」という事実を監視するものであって、それがwebサーバに適切にデプロイされたかどうかを監視するものではない
+- 発行されなかった証明書取得試行の検知
+  - あくまで「証明書が発行された」という事実を監視するものであって、発行されなかった(失敗した・拒否された)試行を検知するものではない
+  - 第三者が不正に取得を試みてポリシー違反になったケースは、DNS CAAレコードにiodefタグを記載しておくと、（CAが対応していれば）通知されることがある
+- 証明書の失効・期限切れの検知
+  - あくまで「証明書が発行された」という事実を監視するものであって、期限切れやCRL、OCSPなどへの登録を監視するものではない
 
 ## しくみ
 
@@ -54,7 +55,7 @@ CTログを監視するスクリプト。小規模向け。
 
 ### 1. 監視対象ドメイン名を設定
 
-```
+```console
 % vi domains.txt
 ```
 
@@ -68,7 +69,7 @@ CTログを監視するスクリプト。小規模向け。
 
 利用するプラグインその他を環境変数で設定して`ctwatch.py`を起動するラッパースクリプトを書く。
 
-```
+```console
 % cp ctwatch.sh.sample ctwatch.sh
 % vi ctwatch.sh
 % chmod +x ctwatch.sh
@@ -76,7 +77,7 @@ CTログを監視するスクリプト。小規模向け。
 
 スクリプトの中身は以下のような感じ。
 
-```
+```sh
 #!/bin/sh
 export CTWATCH_NOTIFIER=...
 export CTWATCH_xxx=...
@@ -120,16 +121,15 @@ python3 ctwatch.py
 
 以下の例では1時間に1回起動しているが、実行間隔はそれぞれの環境に合わせて修正すべし。
 
-なお、`fetcher`で利用している`ctlogs.dev`のAPIは1日200回までの呼び出し制限があることに注意(1時間に1回の実行の場合、8ドメインの監視で192回/日でほぼ上限)。
+なお、`fetcher`で利用している`ctlogs.dev`のAPIは1日200回までの呼び出し制限があることに注意。1時間に1回の実行の場合、8ドメインの監視で192回/日でほぼ上限に達する。
 
 ### cron
+
+`crontab -e` して以下を追加。
 
 ```cron
 50 * * * * cd /path/to/ctwatch && sh ctwatch.sh
 ```
-
-- 時刻はマシンのローカルタイムゾーン
-- スリープや停止中の実行は取りこぼす（次回の実行で前回状態からの差分をまとめて検出する）
 
 ### systemd timer（Linux）
 
@@ -159,11 +159,11 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now ctwatch.timer
-systemctl --user list-timers ctwatch.timer
-loginctl enable-linger "$USER"   # ログインしていなくても実行する
+```console
+% systemctl --user daemon-reload
+% systemctl --user enable --now ctwatch.timer
+% systemctl --user list-timers ctwatch.timer
+% loginctl enable-linger "$USER"   # ログインしていなくても実行する
 ```
 
 - `Persistent=true` で停止中・スリープ中に逃した実行を復帰後にまとめて実行する
@@ -202,9 +202,9 @@ loginctl enable-linger "$USER"   # ログインしていなくても実行する
 </plist>
 ```
 
-```sh
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.ctwatch.plist
-launchctl print gui/$(id -u)/com.example.ctwatch
+```console
+% launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.ctwatch.plist
+% launchctl print gui/$(id -u)/com.example.ctwatch
 ```
 
 - `Minute` だけ指定すると毎時50分に実行する
@@ -345,15 +345,15 @@ systemd timerを使う場合は`OnCalendar=*-*-* *:50:00`と`ExecStart=/usr/bin/
 
 状態を変更せず、ダミーの証明書で通知だけを確認できる。
 
-```sh
+```console
 # Atom フィード（カレントディレクトリの ctwatch.atom にテストエントリが追加される）
-CTWATCH_TEST_NOTIFY=true python3 ctwatch.py
+% CTWATCH_TEST_NOTIFY=true python3 ctwatch.py
 
 # GitHub Issue
-CTWATCH_REPO=OWNER/REPO CTWATCH_NOTIFIER=github-issue CTWATCH_TEST_NOTIFY=true python3 ctwatch.py
+% CTWATCH_REPO=OWNER/REPO CTWATCH_NOTIFIER=github-issue CTWATCH_TEST_NOTIFY=true python3 ctwatch.py
 
 # Slack
-CTWATCH_NOTIFIER=slack-webhook CTWATCH_SLACK_WEBHOOK_URL='https://...' \
+% CTWATCH_NOTIFIER=slack-webhook CTWATCH_SLACK_WEBHOOK_URL='https://...' \
   CTWATCH_TEST_NOTIFY=true python3 ctwatch.py
 ```
 
