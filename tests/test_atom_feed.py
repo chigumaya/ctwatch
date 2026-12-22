@@ -153,6 +153,15 @@ class AtomFeedNotifierTest(unittest.TestCase):
         self.assertIn("&lt;evil&gt;&amp;, example.com", summary)
         self.assertIn("Bad &lt;script&gt;&amp;&quot;CA&quot;", summary)
 
+    def test_omits_link_when_url_is_empty(self):
+        cert = make_cert("cert-1", "example.com")
+        cert["url"] = ""
+        with redirect_stderr(io.StringIO()):
+            atom_feed.notify_domain("example.com", [cert], self.config)
+
+        _, entries = self.parse_feed()
+        self.assertIsNone(entries[0].find(q("link")))
+
     def test_invalid_existing_feed_is_replaced(self):
         self.feed_path.write_text("<not-a-feed>", encoding="utf-8")
         err = io.StringIO()

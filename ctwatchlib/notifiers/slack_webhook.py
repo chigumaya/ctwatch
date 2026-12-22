@@ -1,5 +1,5 @@
 from .. import http
-from ..common import log, utc_now
+from ..common import cert_url, log, utc_now
 from ..errors import ConfigError, CtwatchError, HttpError
 
 
@@ -26,9 +26,11 @@ def format_message(domain, new_certs):
                 f"  serial: `{_escape(cert.get('serial_hex') or '?')}`",
                 f"  有効期間: {_escape(cert.get('not_before') or '?')}"
                 f" -> {_escape(cert.get('not_after') or '?')}",
-                f"  https://ctlogs.dev/cert/{_escape(cert_id)}",
             ]
         )
+        url = cert_url(cert)
+        if url:
+            lines.append(f"  {_escape(url)}")
     return "\n".join(lines)
 
 

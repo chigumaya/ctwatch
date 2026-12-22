@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mock_server import make_cert, start_mock_server  # noqa: E402
+from mock_server import make_cert, make_issuance, start_mock_server  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,6 +29,7 @@ class CtwatchTest(unittest.TestCase):
             "HOME": str(self.tmp),
             "PYTHONDONTWRITEBYTECODE": "1",
             "CTWATCH_API_BASE": f"{self.server.base_url}/ctlogs",
+            "CTWATCH_CERTSPOTTER_API_BASE": f"{self.server.base_url}/certspotter",
             "CTWATCH_GITHUB_API_URL": f"{self.server.base_url}/github",
             "CTWATCH_SLACK_WEBHOOK_URL": f"{self.server.base_url}/slack",
             "CTWATCH_GITHUB_TOKEN": "test-token",
@@ -627,6 +628,17 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("invalid certs for domain 'example.com'", proc.stderr)
         self.assertEqual(state_file.read_text(encoding="utf-8"), original)
 
+    def test_ctlogs_api_key_is_sent(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        self.run_ctwatch(CTWATCH_API_KEY="secret-key")
+
+        self.assertEqual(self.mock.ctlogs_auth_headers, ["Bearer secret-key"])
+        self.assertIn(
+            "cert-1",
+            self.state_json()["domains"]["example.com"]["certs"],
+        )
+
     def test_invalid_api_rows_shape_is_reported_as_error(self):
         self.mock.ctlogs_bad_shape.add("example.com")
 
@@ -662,6 +674,106 @@ class CtwatchTest(unittest.TestCase):
         certs = self.state_json()["domains"]["example.com"]["certs"]
         self.assertNotIn("old", certs)
         self.assertIn("recent", certs)
+
+    def test_certspotter_baseline_then_new_cert(self):
+        self.mock.certspotter["example.com"] = [
+            make_issuance("cs-1", "example.com", issuer="First CA")
+        ]
+
+        self.run_ctwatch(CTWATCH_FETCHER="certspotter")
+
+        cert = self.state_json()["domains"]["example.com"]["certs"]["cs-1"]
+        self.assertEqual(cert["match"], "example.com")
+        self.assertEqual(cert["matches"], ["example.com"])
+        self.assertEqual(cert["issuer"], "First CA")
+        self.assertEqual(cert["key_algo"], "ECDSA P-256")
+        self.assertEqual(cert["san_count"], 1)
+        self.assertEqual(cert["url"], "")
+        self.assertEqual(self.mock.issues, [])
+        self.assertEqual(self.mock.certspotter_auth_headers, [None, None])
+
+        self.mock.certspotter["example.com"].append(
+            make_issuance(
+                "cs-2",
+                "example.com",
+                dns_names=["example.com", "api.example.com"],
+                issuer="Second CA",
+                pubkey={"type": "rsa", "bit_length": 2048},
+            )
+        )
+
+        self.run_ctwatch(CTWATCH_FETCHER="certspotter")
+
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertIn("cs-2", body)
+        self.assertNotIn("ctlogs.dev/cert/", body)
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cs-2"]["key_algo"], "RSA 2048")
+        self.assertEqual(certs["cs-2"]["san_count"], 2)
+
+    def test_certspotter_pagination_and_api_key(self):
+        self.mock.certspotter["example.com"] = [
+            make_issuance("cs-1", "example.com"),
+            make_issuance("cs-2", "example.com"),
+        ]
+        self.mock.certspotter_page_size = 1
+
+        self.run_ctwatch(
+            CTWATCH_FETCHER="certspotter",
+            CTWATCH_CERTSPOTTER_API_KEY="secret-key",
+        )
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(set(certs), {"cs-1", "cs-2"})
+        self.assertEqual(
+            self.mock.certspotter_auth_headers,
+            ["Bearer secret-key"] * len(self.mock.certspotter_requests),
+        )
+        self.assertEqual(len(self.mock.certspotter_requests), 3)
+        first = self.mock.certspotter_requests[0]
+        self.assertEqual(first["domain"], ["example.com"])
+        self.assertEqual(first["include_subdomains"], ["true"])
+        self.assertEqual(first["match_wildcards"], ["true"])
+        self.assertEqual(
+            first["expand"],
+            ["dns_names", "issuer", "pubkey", "serial_number"],
+        )
+        self.assertNotIn("after", first)
+        self.assertEqual(self.mock.certspotter_requests[1]["after"], ["cs-1"])
+        self.assertEqual(self.mock.certspotter_requests[2]["after"], ["cs-2"])
+
+    def test_certspotter_max_pages_truncates(self):
+        self.mock.certspotter["example.com"] = [
+            make_issuance("cs-1", "example.com"),
+            make_issuance("cs-2", "example.com"),
+        ]
+        self.mock.certspotter_page_size = 1
+
+        proc = self.run_ctwatch(
+            CTWATCH_FETCHER="certspotter",
+            CTWATCH_MAX_PAGES="1",
+        )
+
+        self.assertIn(
+            "WARNING: example.com has more than 1 pages; truncating",
+            proc.stderr,
+        )
+        self.assertEqual(
+            set(self.state_json()["domains"]["example.com"]["certs"]),
+            {"cs-1"},
+        )
+
+    def test_certspotter_api_error_is_reported(self):
+        self.mock.certspotter_fail.add("example.com")
+
+        proc = self.run_ctwatch(expect=1, CTWATCH_FETCHER="certspotter")
+
+        self.assertIn(
+            "ERROR: API error HTTP 403: bad_credentials: invalid API key",
+            proc.stderr,
+        )
+        self.assertNotIn("Traceback", proc.stderr)
 
     def test_old_cert_returned_by_api_is_kept(self):
         old_cert = make_cert("old", "example.com", not_before="2019-01-01T00:00:00Z")

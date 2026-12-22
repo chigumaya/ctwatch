@@ -4,6 +4,7 @@ import re
 import stat
 import sys
 import tempfile
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +35,13 @@ def error(*args):
 
 def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cert_url(cert):
+    if "url" in cert:
+        return str(cert.get("url") or "")
+    cert_id = cert.get("id") or "?"
+    return "https://ctlogs.dev/cert/" + urllib.parse.quote(str(cert_id), safe="")
 
 
 def normalize_domain_line(line):

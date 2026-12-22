@@ -1,4 +1,4 @@
-"""HTTP mock for ctlogs.dev, GitHub API and Slack webhook used by tests."""
+"""HTTP mock for ctlogs.dev, Cert Spotter API, GitHub API and Slack webhook used by tests."""
 
 import io
 import json
@@ -28,6 +28,34 @@ def make_cert(cert_id, domain, not_before="2026-01-01T00:00:00Z", matches=None):
 _UNSET = object()
 
 
+def make_issuance(
+    issuance_id,
+    domain,
+    dns_names=None,
+    not_before="2026-01-01T00:00:00Z",
+    not_after="2027-01-01T00:00:00Z",
+    issuer="Test CA",
+    pubkey=None,
+    serial_number=None,
+):
+    if dns_names is None:
+        dns_names = [domain]
+    if pubkey is None:
+        pubkey = {"type": "ecdsa", "curve": "P-256"}
+    return {
+        "id": issuance_id,
+        "dns_names": dns_names,
+        "issuer": {"friendly_name": issuer, "name": issuer},
+        "pubkey": pubkey,
+        "serial_number": serial_number or issuance_id[-6:],
+        "not_before": not_before,
+        "not_after": not_after,
+        "ca": False,
+        "server_auth": True,
+        "revoked": False,
+    }
+
+
 def make_state_zip(state_json):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -42,6 +70,7 @@ class MockState:
         self.ctlogs_fail = set()
         self.ctlogs_bad_json = set()
         self.ctlogs_requests = []
+        self.ctlogs_auth_headers = []
         self.labels = []
         self.issues = []
         self.comments = []
@@ -55,6 +84,11 @@ class MockState:
         self.next_issue_number = 1
         self.next_artifact_id = 1000
         self.ctlogs_bad_shape = set()
+        self.certspotter = {}
+        self.certspotter_page_size = 100
+        self.certspotter_auth_headers = []
+        self.certspotter_requests = []
+        self.certspotter_fail = set()
 
     def add_issue(self, domain, number=None, state="OPEN", labels=None):
         if number is None:
@@ -129,6 +163,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/ctlogs/v1/subdomains/"):
             self._ctlogs_get(path, query)
+        elif path.startswith("/certspotter/"):
+            self._certspotter_get(path[len("/certspotter"):], query)
         elif path.startswith("/github/"):
             self._github_get(path[len("/github"):], query)
         else:
@@ -171,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
     def _ctlogs_get(self, path, query):
         domain = unquote(path[len("/ctlogs/v1/subdomains/"):])
         self.mock.ctlogs_requests.append(domain)
+        self.mock.ctlogs_auth_headers.append(self.headers.get("Authorization"))
         if domain in self.mock.ctlogs_bad_json:
             self._send(200, b"<html>oops</html>", content_type="text/html")
             return
@@ -203,6 +240,34 @@ class Handler(BaseHTTPRequestHandler):
                 "next_cursor": "",
             }
         self._send_json(200, body)
+
+    def _certspotter_get(self, rest, query):
+        if rest != "/v1/issuances":
+            self._send_json(404, {"code": "not_found", "message": "not found"})
+            return
+        self.mock.certspotter_auth_headers.append(self.headers.get("Authorization"))
+        self.mock.certspotter_requests.append(query)
+        domain = query.get("domain", [""])[0]
+        if domain in self.mock.certspotter_fail:
+            self._send_json(
+                403, {"code": "bad_credentials", "message": "invalid API key"}
+            )
+            return
+        rows = self.mock.certspotter.get(domain, [])
+        after = query.get("after", [""])[0]
+        start = 0
+        if after:
+            for i, row in enumerate(rows):
+                if str(row.get("id")) == after:
+                    start = i + 1
+                    break
+            else:
+                self._send_json(
+                    400, {"code": "bad_query", "message": f"unknown after: {after}"}
+                )
+                return
+        page = rows[start:start + self.mock.certspotter_page_size]
+        self._send_json(200, page)
 
     def _artifact_zip(self, artifact_id, allow_redirect):
         for artifact in self.mock.artifacts:

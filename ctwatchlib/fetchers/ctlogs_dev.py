@@ -39,6 +39,9 @@ def fetch_domain_certs(domain, config):
     certs = {}
     cursor = ""
     page = 0
+    headers = {}
+    if config.api_key:
+        headers["Authorization"] = f"Bearer {config.api_key}"
 
     while True:
         page += 1
@@ -47,7 +50,13 @@ def fetch_domain_certs(domain, config):
             url = f"{base}?after={urllib.parse.quote(cursor, safe='')}"
 
         try:
-            resp = http.request("GET", url, max_retries=config.max_retries, log=log)
+            resp = http.request(
+                "GET",
+                url,
+                headers=headers or None,
+                max_retries=config.max_retries,
+                log=log,
+            )
         except HttpError as e:
             detail = _error_detail(e.body)
             if detail:

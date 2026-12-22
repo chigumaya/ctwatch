@@ -119,6 +119,24 @@ class ConfigTest(unittest.TestCase):
             Config.from_env({"CTWATCH_NOTIFY_BASELINE": "0"}).notify_baseline
         )
 
+    def test_ctlogs_api_key_defaults_and_overrides(self):
+        self.assertEqual(Config.from_env({}).api_key, "")
+        self.assertEqual(Config.from_env({"CTWATCH_API_KEY": "secret"}).api_key, "secret")
+
+    def test_certspotter_defaults_and_overrides(self):
+        defaults = Config.from_env({})
+        self.assertEqual(defaults.certspotter_api_base, "https://api.certspotter.com")
+        self.assertEqual(defaults.certspotter_api_key, "")
+
+        overridden = Config.from_env(
+            {
+                "CTWATCH_CERTSPOTTER_API_BASE": "https://example.test/certspotter/",
+                "CTWATCH_CERTSPOTTER_API_KEY": "secret",
+            }
+        )
+        self.assertEqual(overridden.certspotter_api_base, "https://example.test/certspotter")
+        self.assertEqual(overridden.certspotter_api_key, "secret")
+
 
 if __name__ == "__main__":
     unittest.main()

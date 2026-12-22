@@ -1,7 +1,7 @@
 import html
 import xml.etree.ElementTree as ET
 
-from ..common import atomic_write_bytes, log, utc_now, warn
+from ..common import atomic_write_bytes, cert_url, log, utc_now, warn
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 FEED_ID = "urn:ctwatch:feed"
@@ -43,15 +43,17 @@ def _new_entry(domain, cert, now):
     ET.SubElement(entry, _q("id")).text = entry_id
     ET.SubElement(entry, _q("title")).text = f"[ctwatch] {domain}: {cert_id}"
     ET.SubElement(entry, _q("updated")).text = now
-    ET.SubElement(
-        entry,
-        _q("link"),
-        {
-            "rel": "alternate",
-            "type": "text/html",
-            "href": f"https://ctlogs.dev/cert/{cert_id}",
-        },
-    )
+    url = cert_url(cert)
+    if url:
+        ET.SubElement(
+            entry,
+            _q("link"),
+            {
+                "rel": "alternate",
+                "type": "text/html",
+                "href": url,
+            },
+        )
     ET.SubElement(entry, _q("summary"), {"type": "html"}).text = _summary_html(domain, cert)
     return entry, entry_id
 

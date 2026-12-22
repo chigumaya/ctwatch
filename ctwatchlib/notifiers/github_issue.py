@@ -2,7 +2,7 @@ import os
 import re
 import urllib.parse
 
-from ..common import log, utc_now, warn
+from ..common import cert_url, log, utc_now, warn
 from ..errors import CtwatchError, HttpError
 from ..github import GitHubClient
 
@@ -32,10 +32,6 @@ def _code(value):
     fence = "`" * (longest + 1)
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{pad}{text}{pad}{fence}"
-
-
-def _cert_url(cert_id):
-    return "https://ctlogs.dev/cert/" + _quote(str(cert_id))
 
 
 def _ensure_label(client, label):
@@ -139,9 +135,11 @@ def _comment_body(domain, certs, run_url):
         cert_id = cert.get("id") or "?"
         matches = cert.get("matches") or [cert.get("match") or ""]
         san = ", ".join(str(m) for m in matches)
+        url = cert_url(cert)
+        heading = f"- [{_code(cert_id)}]({url})" if url else f"- {_code(cert_id)}"
         lines.extend(
             [
-                f"- [{_code(cert_id)}]({_cert_url(cert_id)})",
+                heading,
                 f"  - SAN: {_code(san)}",
                 f"  - issuer: {_code(cert.get('issuer') or 'unknown')}",
                 f"  - serial: {_code(cert.get('serial_hex') or '?')}",

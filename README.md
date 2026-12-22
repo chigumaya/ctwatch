@@ -37,7 +37,8 @@ CTログを監視するスクリプト。小規模向け。
 
 | 種類 | プラグイン名 | 役割 |
 |---|---|---|
-| fetcher | `ctlogs-dev` | `ctlogs.dev`のAPIから証明書を取得 |
+| fetcher | `ctlogs-dev` | `ctlogs.dev`のAPIから証明書を取得（デフォルト） |
+| fetcher | `certspotter` | SSLMateのCT Search API v1（Cert Spotter）から証明書を取得 |
 | storage | `localfile` | 状態をローカルファイル（`state/certs.json`）に保存（デフォルト） |
 | storage | `github-artifacts` | GitHub ActionsのArtifactから状態を復元 |
 | notifier | `atom-feed` | Atomフィードをファイルに出力（デフォルト） |
@@ -116,7 +117,10 @@ python3 ctwatch.py "$@"
 | `CTWATCH_STATE_FILE` | `state/certs.json` | 状態ファイルのパス |
 | `CTWATCH_FEED_FILE` | `ctwatch.atom` | `atom-feed` の出力先ファイル |
 | `CTWATCH_FEED_MAX_ENTRIES` | `100` | `atom-feed` に残す最大エントリ数（古いものから削除） |
-| `CTWATCH_API_BASE` | `https://api.ctlogs.dev` | CT ログ API のベース URL |
+| `CTWATCH_API_BASE` | `https://api.ctlogs.dev` | `ctlogs-dev` fetcher のAPIベース URL |
+| `CTWATCH_API_KEY` | （空） | `ctlogs-dev` fetcher のAPIキー（未設定なら匿名、制限あり） |
+| `CTWATCH_CERTSPOTTER_API_BASE` | `https://api.certspotter.com` | `certspotter` fetcher のAPIベース URL |
+| `CTWATCH_CERTSPOTTER_API_KEY` | （空） | `certspotter` fetcher のAPIキー（未設定なら匿名、制限あり） |
 | `CTWATCH_MAX_PAGES` | `10` | 1ドメインあたりの最大取得ページ数 |
 | `CTWATCH_MAX_RETRIES` | `4` | API リクエストの最大試行回数 |
 | `CTWATCH_TEST_NOTIFY` | `false` | `true` で通知テストモード（状態は変更しない） |
@@ -133,8 +137,6 @@ python3 ctwatch.py "$@"
 ## スケジュール実行の例
 
 以下の例では1時間に1回起動しているが、実行間隔はそれぞれの環境に合わせて修正すべし。
-
-なお、`fetcher`で利用している`ctlogs.dev`のAPIは1日200回までの呼び出し制限があることに注意。1時間に1回の実行の場合、8ドメインの監視で192回/日でほぼ上限に達する。
 
 ### cron
 
@@ -227,6 +229,13 @@ WantedBy=timers.target
 ### GitHub Actions
 
 後述。
+
+
+### 実行頻度について
+
+`fetcher`がデフォルトで利用する`ctlogs.dev`は、APIキーなしの匿名アクセスの場合1日200回までの呼び出し制限がある。1時間に1回の実行の場合、8ドメインの監視で192回/日でほぼ上限に達する。ひとつのドメイン名で多数の証明書が発行されている場合、ページネーションされて複数回のAPI呼び出しが必要になることがあり、その場合は1時間ごとに8ドメインでも上限を越える可能性がある。有料/無料のAPIキーを取得・設定することで制限を緩和できる。[詳細](https://api.ctlogs.dev/#auth)。
+
+また、`CTWATCH_FETCHER=certspotter` に設定してSSLMate [Cert Spotter API ](https://sslmate.com/help/reference/ct_search_api_v1)を使う場合も、APIキーなしの問い合わせには上限が設定されていると思われる(具体的な上限は公開されていない)。こちらも有料/無料のAPIキーで上限を緩和できる。無料APIキーで1時間あたり10回(=10ドメイン)まで(full-domain queries)。[詳細](https://sslmate.com/pricing/ct_search_api)。
 
 ## ユースケースごとの`ctwatch.sh`の記述例
 
@@ -415,8 +424,8 @@ GitHub Actions の場合は Actions → `ctlog watch` → Run workflow → `test
 ```python
 def fetch_domain_certs(domain, config):
     """domain の証明書を {"<cert id>": {id, match, matches, not_before,
-    not_after, serial_hex, issuer, key_algo, san_count}, ...} で返す。
-    失敗時は CtwatchError を送出する。"""
+    not_after, serial_hex, issuer, key_algo, san_count, url(任意)}, ...} で返す。
+    失敗時は CtwatchError を送出する。url が空なら通知にリンクを載せない。"""
 ```
 
 #### storage
@@ -495,28 +504,13 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 
 issue の更新を Slack / メール / GitHub アプリで受け取るには、GitHub 側の通知設定や公式 Slack 連携など一般的な方法が使える。スクリプトから直接 Slack 等へ通知したい場合は `slack-webhook` など別の notifier を使う。
 
-## 注意点
-
-- `ctlogs.dev` の匿名APIの上限は1日200リクエスト、1時間100リクエスト、同時1リクエスト、1クエリ最大10ページ
-  - 監視ドメイン数と実行頻度はこの範囲に収めること(例: 1時間ごと、8ドメインで192リクエスト/日)
-  - ひとつのドメイン名で多数の証明書が発行されている場合、ページネーションされて複数回のAPI呼び出しが必要になることがあり、その場合は1時間あたり1回、8ドメインでも上限を越える可能性がある
-  - 回数はIPアドレスごとにカウントされてる(?)
-  - 匿名API呼び出しではなく、有料/無料のAPIキーを取得すれば上限は緩和される
-    - ただし、無料キーは非商用のみ
-    - 仮に有料/無料のAPIキーを取得しても、現時点では`ctwatchlib/fetchers/ctlogs_dev.py`の方が対応していないので使えない
-  - [詳細](https://api.ctlogs.dev/#auth)
-- API が 429 / 5xx を返した場合は `Retry-After` ヘッダ（秒数・HTTP-date）を尊重してリトライする。通信エラー時は試行回数に応じた間隔（5秒 × 試行回数）でリトライする（最大 `CTWATCH_MAX_RETRIES` 回、待機は最大300秒）
-  - リトライ対象は ctlogs.dev API と GitHub API の GET リクエスト（artifact ダウンロードのリダイレクト先 URL を含む）。GitHub の POST / PATCH は通知の重複を避けるためリトライしない
-- ドメインは ASCII の通常の DNS 名のみ対応（IDN は punycode 変換して記載）
-- GitHub Artifacts へのアップロードは REST API ではできないため、`github-artifacts` の保存はワークフローの `actions/upload-artifact` ステップが担当する
-
 ## テスト
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-`tests/mock_server.py` が ctlogs.dev API・GitHub API・Slack webhook を模擬する。標準ライブラリのみで動作する。
+`tests/mock_server.py` が ctlogs.dev API・Cert Spotter API・GitHub API・Slack webhook を模擬する。標準ライブラリのみで動作する。
 
 ## ライセンス
 

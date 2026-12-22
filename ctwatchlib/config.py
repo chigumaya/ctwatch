@@ -50,6 +50,9 @@ class Config:
     domains_file: Path
     state_file: Path
     api_base: str
+    api_key: str
+    certspotter_api_base: str
+    certspotter_api_key: str
     max_pages: int
     max_retries: int
     test_notify: bool
@@ -84,6 +87,11 @@ class Config:
             domains_file=Path(_env(e, "CTWATCH_DOMAINS_FILE", "") or "domains.txt"),
             state_file=Path(_env(e, "CTWATCH_STATE_FILE", "") or "state/certs.json"),
             api_base=(_env(e, "CTWATCH_API_BASE", "") or "https://api.ctlogs.dev").rstrip("/"),
+            api_key=_env(e, "CTWATCH_API_KEY", ""),
+            certspotter_api_base=(
+                _env(e, "CTWATCH_CERTSPOTTER_API_BASE", "") or "https://api.certspotter.com"
+            ).rstrip("/"),
+            certspotter_api_key=_env(e, "CTWATCH_CERTSPOTTER_API_KEY", ""),
             max_pages=max_pages,
             max_retries=max_retries,
             test_notify=_env_bool(e, "CTWATCH_TEST_NOTIFY", False),
