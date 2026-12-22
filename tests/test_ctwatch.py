@@ -235,6 +235,18 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("cert-a", certs)
         self.assertIn("cert-b", certs)
 
+    def test_null_notifier_does_nothing(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        self.run_ctwatch(CTWATCH_NOTIFIER="null")
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertIn("cert-1", certs)
+        self.assertEqual(self.mock.issues, [])
+        self.assertEqual(self.mock.comments, [])
+        self.assertEqual(self.mock.slack, [])
+        self.assertFalse(Path(self.base_env["CTWATCH_FEED_FILE"]).exists())
+
     def test_atom_feed_is_default_notifier_without_github(self):
         atom = "{http://www.w3.org/2005/Atom}"
         github_free = {

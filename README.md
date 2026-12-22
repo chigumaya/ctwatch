@@ -44,6 +44,7 @@ CTログを監視するスクリプト。小規模向け。
 | notifier | `atom-feed` | Atomフィードをファイルに出力（デフォルト） |
 | notifier | `slack-webhook` | Slack Incoming Webhookに投稿 |
 | notifier | `github-issue` | GitHub Issueを作成/更新 |
+| notifier | `null` | 何も通知しない（動作確認用） |
 
 ## 必要なもの
 
