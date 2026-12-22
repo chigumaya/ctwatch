@@ -238,7 +238,7 @@ WantedBy=timers.target
 
 また、`CTWATCH_FETCHER=certspotter` に設定してSSLMate [Cert Spotter API ](https://sslmate.com/help/reference/ct_search_api_v1)を使う場合も、APIキーなしの問い合わせには上限が設定されていると思われる(具体的な上限は公開されていない)。こちらも有料/無料のAPIキーで上限を緩和できる。無料APIキーで1時間あたり10回(=10ドメイン)まで(full-domain queries)。[詳細](https://sslmate.com/pricing/ct_search_api)。
 
-## ユースケースごとの`ctwatch.sh`の記述例
+## ユースケースごとの設定例
 
 いずれの場合も`domains.txt`を記述しておく。
 
@@ -322,49 +322,6 @@ githubの公式slack bot を通知先チャンネルに招待し、リポジト�
 
 `ctwatch.yml`の 修正ポイントは以下のとおり。
 
-### Muse Secure VMで動かす
-
-以下のテキストをmuseのプロンプトに与える。監視対象ドメインは適宜修正すること。
-
-```text
-ctlog監視ツール ctwatch（https://github.com/chigumaya/ctwatch ）を、
-あなたのVM内で定期実行して、新規証明書を検出したらこのチャットに
-通知するように設定してください。
-
-監視対象ドメイン:
-- example.com
-- example.net
-
-構成:
-1. 公開リポジトリ chigumaya/ctwatch をワークスペース内にcloneする
-2. 監視対象ドメインを書いた domains.txt と、状態ファイル
-   state/certs.json をワークスペース内に置く
-3. hook（ポーリングスクリプト）で30分おきに ctwatch.py を実行する。
-   環境変数は CTWATCH_NOTIFIER=null（何もしないnotifier）、
-   CTWATCH_NOTIFY_BASELINE=false、CTWATCH_DOMAINS_FILE と
-   CTWATCH_STATE_FILE で上記ファイルを指定する
-4. hookは実行前後の state/certs.json の証明書ID集合を比較し、
-   増えた証明書があればその詳細（ドメイン、SAN、issuer、
-   有効期間、鍵アルゴリズム、https://ctlogs.dev/cert/<id> への
-   リンク）をチャットに通知する。増えていなければ無言で終わる
-   （エージェントを起こさない）
-5. 差分は「前回stateに存在したドメイン」についてだけ取る。
-   初回実行や監視ドメイン追加直後はベースラインとして通知しない
-6. ctwatchの実行が失敗しても差分確認とスナップショット更新は行い、
-   連続6回失敗したら監視が止まっている可能性がある旨を通知する
-
-注意:
-- 証明書取得API（api.ctlogs.dev）には匿名で200リクエスト/日の
-  上限がある。リクエスト数は「ドメイン数 × 1日の実行回数」なので、
-  実行間隔は上限に余裕を持って決めること（2ドメインなら30分おきで
-  約96/日）。ドメインが多い場合は間隔を延ばすこと
-- リポジトリ自体は変更・コミットしないこと
-- 設定後、ベースラインの件数と、通常ポーリングで通知が出ないことを
-  確認して報告すること。通知経路のテストをする場合は、既存証明書を
-  意図的に検出させる方法でよいが、テストであることを明示すること
-```
-
-
 #### 実行スクリプトの取得元
 
 ```yaml
@@ -432,6 +389,48 @@ systemd timerを使う場合は`OnCalendar=*-*-* *:50:00`と`ExecStart=/usr/bin/
 - `ctwatch.yml`を変更していない場合、artifactの保存期間は90日
   - この期間が過ぎると状態が削除され、次は初回実行と同じ扱いになる
   - 変更する場合は`retention-days:`で設定
+
+### Muse Secure VMで動かす
+
+以下のテキストをmuseにプロンプトとして与える。監視対象ドメインは適宜修正すること。
+
+```text
+ctlog監視ツール ctwatch（https://github.com/chigumaya/ctwatch ）を、
+あなたのVM内で定期実行して、新規証明書を検出したらこのチャットに
+通知するように設定してください。
+
+監視対象ドメイン:
+- example.com
+- example.net
+
+構成:
+1. 公開リポジトリ chigumaya/ctwatch をワークスペース内にcloneする
+2. 監視対象ドメインを書いた domains.txt と、状態ファイル
+   state/certs.json をワークスペース内に置く
+3. hook（ポーリングスクリプト）で30分おきに ctwatch.py を実行する。
+   環境変数は CTWATCH_NOTIFIER=null（何もしないnotifier）、
+   CTWATCH_NOTIFY_BASELINE=false、CTWATCH_DOMAINS_FILE と
+   CTWATCH_STATE_FILE で上記ファイルを指定する
+4. hookは実行前後の state/certs.json の証明書ID集合を比較し、
+   増えた証明書があればその詳細（ドメイン、SAN、issuer、
+   有効期間、鍵アルゴリズム、https://ctlogs.dev/cert/<id> への
+   リンク）をチャットに通知する。増えていなければ無言で終わる
+   （エージェントを起こさない）
+5. 差分は「前回stateに存在したドメイン」についてだけ取る。
+   初回実行や監視ドメイン追加直後はベースラインとして通知しない
+6. ctwatchの実行が失敗しても差分確認とスナップショット更新は行い、
+   連続6回失敗したら監視が止まっている可能性がある旨を通知する
+
+注意:
+- 証明書取得API（api.ctlogs.dev）には匿名で200リクエスト/日の
+  上限がある。リクエスト数は「ドメイン数 × 1日の実行回数」なので、
+  実行間隔は上限に余裕を持って決めること（2ドメインなら30分おきで
+  約96/日）。ドメインが多い場合は間隔を延ばすこと
+- リポジトリ自体は変更・コミットしないこと
+- 設定後、ベースラインの件数と、通常ポーリングで通知が出ないことを
+  確認して報告すること。通知経路のテストをする場合は、既存証明書を
+  意図的に検出させる方法でよいが、テストであることを明示すること
+```
 
 ## 通知テスト
 
