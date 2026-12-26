@@ -5,6 +5,10 @@ from .common import validate_domain, warn
 from .errors import ConfigError, CtwatchError
 
 POLICY_VERSION = 1
+VIOLATION_CERTIFICATES_NOT_ALLOWED = "certificates_not_allowed"
+VIOLATION_ISSUER_NOT_ALLOWED = "issuer_not_allowed"
+VIOLATION_SAN_NOT_ALLOWED = "san_not_allowed"
+VIOLATION_NO_DOMAIN_SAN = "no_domain_san"
 _TOP_LEVEL_KEYS = {"version", "domains"}
 _DOMAIN_KEYS = {"domain", "issuers", "sans", "allow_certificates"}
 
@@ -169,13 +173,13 @@ def is_configured(policy):
 def evaluate_cert(policy, cert):
     violations = []
     if not policy["allow_certificates"]:
-        violations.append("証明書の発行は許可されていません")
+        violations.append({"code": VIOLATION_CERTIFICATES_NOT_ALLOWED})
         return violations
 
     if policy["issuers"] is not None:
         issuer = cert.get("issuer")
         if not isinstance(issuer, str) or issuer not in policy["issuers"]:
-            violations.append("issuer が許可されていません")
+            violations.append({"code": VIOLATION_ISSUER_NOT_ALLOWED})
 
     if policy["sans"] is not None:
         raw_matches = cert.get("matches")
@@ -193,13 +197,35 @@ def evaluate_cert(policy, cert):
             ):
                 relevant.append(san)
         if not relevant:
-            violations.append("監視対象ドメイン配下の SAN がありません")
+            violations.append({"code": VIOLATION_NO_DOMAIN_SAN})
         else:
             allowed = set(policy["sans"])
             for san in relevant:
                 if san not in allowed:
-                    violations.append(f"SAN が許可されていません: {san}")
+                    violations.append(
+                        {"code": VIOLATION_SAN_NOT_ALLOWED, "san": san}
+                    )
     return violations
+
+
+def format_violation(violation):
+    if not isinstance(violation, dict):
+        return str(violation)
+    code = violation.get("code")
+    if code == VIOLATION_CERTIFICATES_NOT_ALLOWED:
+        return "証明書の発行は許可されていません"
+    if code == VIOLATION_ISSUER_NOT_ALLOWED:
+        return "issuer が許可されていません"
+    if code == VIOLATION_SAN_NOT_ALLOWED:
+        san = violation.get("san")
+        if san:
+            return f"SAN が許可されていません: {san}"
+        return "SAN が許可されていません"
+    if code == VIOLATION_NO_DOMAIN_SAN:
+        return "監視対象ドメイン配下の SAN がありません"
+    if not code:
+        return f"不明な違反: {violation!r}"
+    return f"不明な違反: {code}"
 
 
 def annotate_certs(policy, certs):

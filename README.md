@@ -473,7 +473,9 @@ ctlog監視ツール ctwatch（https://github.com/chigumaya/ctwatch ）を、
 4. hookは実行前後の state/certs.json の証明書ID集合を比較し、
    増えた証明書があればその詳細（ドメイン、SAN、issuer、
    有効期間、鍵アルゴリズム、https://ctlogs.dev/cert/<id> への
-   リンク）をチャットに通知する。増えていなければ無言で終わる
+   リンク、状態に保存された policy_violations の有無と内容）を
+   チャットに通知する。policy_violations が空でなければ
+   ポリシー違反であることも明記する。増えていなければ無言で終わる
    （エージェントを起こさない）
 5. 差分は「前回stateに存在したドメイン」についてだけ取る。
    初回実行や監視ドメイン追加直後はベースラインとして通知しない
@@ -555,7 +557,9 @@ def save(config):
 def notify_domain(domain, new_certs, config):
     """domain の新規証明書リスト new_certs を通知する。
     ポリシー設定がある場合、各証明書 dict のコピーに
-    policy_violations（違反理由のリスト、適合なら空リスト）が付く。
+    policy_violations（違反オブジェクトのリスト、適合なら空リスト）が付く。
+    要素は {"code": ...} 形式のオブジェクトなので、表示用の日本語文言は
+    ctwatchlib.policy.format_violation で変換すること。
     失敗時は CtwatchError を送出する。"""
 
 def notify_failure(domain, error, config):  # 任意
@@ -604,6 +608,7 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - 状態には過去に確認した証明書を保持するため、API が一時的に不完全な結果を返しても既知の証明書が再通知されることはない
 - API から返されなくなった証明書は、有効期限切れから90日後に状態から削除される（API から返されている証明書は期限切れでも保持する）
 - 通知に成功したドメインから順に状態を保存するため、途中で失敗しても通知済みのドメインは次回重複通知されない
+- ポリシー設定ドメインで判定した新規証明書には、検知時の判定結果 `policy_violations` も状態に保存される。`null` notifier と組み合わせて、状態ファイルの差分を読むフックなどから利用できる。判定結果は検知時点のもので、ポリシー変更後も再計算しない
 - `github-artifacts` の保持期間はワークフローの `retention-days: 90`。90 日以上実行されないと状態が消え、ベースラインから再開する
 
 ### 証明書ポリシー判定
@@ -612,10 +617,15 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - `CTWATCH_TEST_NOTIFY=true` の通知テストでは `policy.py` の読み込み・検証は行わない（`policy.py` がなくても実行できる）
 - 判定対象は新規に検知した証明書（初回のベースライン通知を含む）だけ。状態に保存済みの証明書はポリシーを変更しても再判定・再通知しない
 - `CTWATCH_NOTIFY_BASELINE=false` の場合、初回の既存証明書は通知もポリシー判定もされず、状態に記録されるだけになる
-- ポリシーが設定されたドメイン（`issuers` / `sans` のいずれか、または `allow_certificates: false`）では、通知用の証明書 dict のコピーに `policy_violations` を付ける。状態ファイルには保存しない
+- ポリシーが設定されたドメイン（`issuers` / `sans` のいずれか、または `allow_certificates: false`）で判定した新規証明書には、通知用の証明書 dict のコピーと状態に保存する証明書の両方に `policy_violations` を付ける。適合なら空リスト
+- `policy_violations` の要素は以下の構造化オブジェクト（自然言語は入れない）
+  - `{"code": "certificates_not_allowed"}`: `allow_certificates: false` による違反
+  - `{"code": "issuer_not_allowed"}`: issuer が許可されていない
+  - `{"code": "san_not_allowed", "san": "<SAN>"}`: 監視対象ドメイン配下にあるが許可されていない SAN
+  - `{"code": "no_domain_san"}`: 監視対象ドメイン配下の SAN がない
 - `allow_certificates: false` はそのドメインの証明書をすべて違反とする
 - `issuers` は完全一致、`sans` は監視対象ドメイン配下の SAN と完全一致。`sans` を設定して監視対象ドメイン配下の SAN が1つもない場合も違反
-- ポリシーに適合しても違反しても新規証明書は必ず通知し、notifier が判定結果（「ポリシー: 適合」または違反理由）を表示する
+- ポリシーに適合しても違反しても新規証明書は必ず通知し、notifier が判定結果（「ポリシー: 適合」または違反理由）を表示する。通知表示では `code` を日本語に整形し、状態ファイルには `code` のまま保存する
 - `-v` 指定時はドメインごとに新規証明書件数と違反件数(ポリシー設定時のみ)をログ出力する
 
 ### 証明書取得失敗・回復の通知

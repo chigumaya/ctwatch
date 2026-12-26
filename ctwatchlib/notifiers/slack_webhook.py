@@ -1,6 +1,7 @@
 from .. import http
 from ..common import cert_url, log, utc_now
 from ..errors import ConfigError, CtwatchError, HttpError
+from ..policy import format_violation
 
 
 def _escape(text):
@@ -14,7 +15,10 @@ def _policy_lines(cert):
     if not violations:
         return ["  ポリシー: 適合"]
     lines = ["  ポリシー違反:"]
-    lines.extend(f"    - {_escape(reason)}" for reason in violations)
+    lines.extend(
+        f"    - {_escape(format_violation(violation))}"
+        for violation in violations
+    )
     return lines
 
 

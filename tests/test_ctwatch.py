@@ -599,7 +599,7 @@ class CtwatchTest(unittest.TestCase):
         self.assertNotIn("ポリシー違反", body)
         self.assertIn("ポリシー: 適合", body)
         cert = self.state_json()["domains"]["example.com"]["certs"]["cert-2"]
-        self.assertNotIn("policy_violations", cert)
+        self.assertEqual(cert["policy_violations"], [])
 
     def test_policy_violation_is_reported(self):
         self.write_policy(
@@ -643,6 +643,82 @@ class CtwatchTest(unittest.TestCase):
         body = self.mock.comments[0]["body"]
         self.assertIn("## 新しい証明書を検出（ポリシー違反）", body)
         self.assertIn("issuer が許可されていません", body)
+        cert = self.state_json()["domains"]["example.com"]["certs"]["cert-1"]
+        self.assertEqual(cert["policy_violations"], [{"code": "issuer_not_allowed"}])
+
+    def test_null_notifier_stores_policy_violations_in_state(self):
+        self.write_policy(
+            [
+                {
+                    "domain": "example.com",
+                    "issuers": ["Test CA"],
+                    "sans": ["example.com"],
+                }
+            ]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        env = {
+            "CTWATCH_NOTIFIER": "null",
+            "CTWATCH_GITHUB_TOKEN": None,
+            "CTWATCH_REPO": None,
+        }
+        self.run_ctwatch(**env)
+
+        violating = make_cert("cert-2", "example.com")
+        violating["issuer"] = "Unknown CA"
+        violating["matches"] = ["example.com", "dev.example.com"]
+        self.mock.ctlogs["example.com"].append(violating)
+        self.run_ctwatch(**env)
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertNotIn("policy_violations", certs["cert-1"])
+        expected = [
+            {"code": "issuer_not_allowed"},
+            {"code": "san_not_allowed", "san": "dev.example.com"},
+        ]
+        self.assertEqual(certs["cert-2"]["policy_violations"], expected)
+
+        self.run_ctwatch(**env)
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], expected)
+
+    def test_policy_results_are_preserved_after_policy_change(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch()
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], [{"code": "issuer_not_allowed"}])
+
+        self.write_policy(["example.com"])
+        self.mock.ctlogs["example.com"].append(make_cert("cert-3", "example.com"))
+        self.run_ctwatch()
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], [{"code": "issuer_not_allowed"}])
+        self.assertNotIn("policy_violations", certs["cert-3"])
+
+    def test_policy_violation_not_persisted_when_notification_fails(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.mock.comments_fail_after = 0
+        self.run_ctwatch(expect=1)
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertNotIn("cert-2", certs)
+
+        self.mock.comments_fail_after = None
+        self.run_ctwatch()
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], [{"code": "issuer_not_allowed"}])
 
     def test_slack_policy_compliant_message(self):
         self.write_policy(
@@ -676,6 +752,11 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn(
             "証明書の発行は許可されていません",
             self.mock.comments[0]["body"],
+        )
+        cert = self.state_json()["domains"]["example.com"]["certs"]["cert-1"]
+        self.assertEqual(
+            cert["policy_violations"],
+            [{"code": "certificates_not_allowed"}],
         )
 
     def test_policy_change_does_not_recheck_existing_certs(self):

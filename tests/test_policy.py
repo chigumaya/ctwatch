@@ -13,6 +13,7 @@ from ctwatchlib.errors import ConfigError  # noqa: E402
 from ctwatchlib.policy import (  # noqa: E402
     annotate_certs,
     evaluate_cert,
+    format_violation,
     is_configured,
     load_policy,
 )
@@ -171,13 +172,13 @@ class PolicyEvaluationTest(unittest.TestCase):
         mismatched["issuer"] = "Unknown CA"
         self.assertEqual(
             evaluate_cert(policy, mismatched),
-            ["issuer が許可されていません"],
+            [{"code": "issuer_not_allowed"}],
         )
         missing = make_cert("cert-3", "example.com")
         missing["issuer"] = None
         self.assertEqual(
             evaluate_cert(policy, missing),
-            ["issuer が許可されていません"],
+            [{"code": "issuer_not_allowed"}],
         )
 
     def test_san_policy_ignores_unrelated_sans_and_matches_literally(self):
@@ -195,7 +196,7 @@ class PolicyEvaluationTest(unittest.TestCase):
         disallowed["matches"] = ["example.com", "dev.example.com"]
         self.assertEqual(
             evaluate_cert(policy, disallowed),
-            ["SAN が許可されていません: dev.example.com"],
+            [{"code": "san_not_allowed", "san": "dev.example.com"}],
         )
 
         wildcard_only = self.make_policy(sans=("*.example.com",))
@@ -203,7 +204,7 @@ class PolicyEvaluationTest(unittest.TestCase):
         concrete["matches"] = ["foo.example.com"]
         self.assertEqual(
             evaluate_cert(wildcard_only, concrete),
-            ["SAN が許可されていません: foo.example.com"],
+            [{"code": "san_not_allowed", "san": "foo.example.com"}],
         )
 
     def test_san_policy_falls_back_to_match_field(self):
@@ -223,7 +224,7 @@ class PolicyEvaluationTest(unittest.TestCase):
 
         self.assertEqual(
             evaluate_cert(policy, cert),
-            ["監視対象ドメイン配下の SAN がありません"],
+            [{"code": "no_domain_san"}],
         )
 
     def test_issuer_and_san_violations_are_both_reported(self):
@@ -238,8 +239,8 @@ class PolicyEvaluationTest(unittest.TestCase):
         self.assertEqual(
             evaluate_cert(policy, cert),
             [
-                "issuer が許可されていません",
-                "SAN が許可されていません: dev.example.com",
+                {"code": "issuer_not_allowed"},
+                {"code": "san_not_allowed", "san": "dev.example.com"},
             ],
         )
 
@@ -247,7 +248,43 @@ class PolicyEvaluationTest(unittest.TestCase):
         policy = self.make_policy(allow_certificates=False)
         self.assertEqual(
             evaluate_cert(policy, make_cert("cert-1", "example.com")),
-            ["証明書の発行は許可されていません"],
+            [{"code": "certificates_not_allowed"}],
+        )
+
+    def test_format_violation(self):
+        self.assertEqual(
+            format_violation({"code": "certificates_not_allowed"}),
+            "証明書の発行は許可されていません",
+        )
+        self.assertEqual(
+            format_violation({"code": "issuer_not_allowed"}),
+            "issuer が許可されていません",
+        )
+        self.assertEqual(
+            format_violation({"code": "san_not_allowed", "san": "dev.example.com"}),
+            "SAN が許可されていません: dev.example.com",
+        )
+        self.assertEqual(
+            format_violation({"code": "no_domain_san"}),
+            "監視対象ドメイン配下の SAN がありません",
+        )
+        self.assertEqual(
+            format_violation({"code": "future_code"}),
+            "不明な違反: future_code",
+        )
+        self.assertEqual(format_violation("invalid"), "invalid")
+        self.assertEqual(format_violation({}), "不明な違反: {}")
+        self.assertEqual(
+            format_violation({"code": None}),
+            "不明な違反: {'code': None}",
+        )
+        self.assertEqual(
+            format_violation({"code": "san_not_allowed"}),
+            "SAN が許可されていません",
+        )
+        self.assertEqual(
+            format_violation({"code": "san_not_allowed", "san": None}),
+            "SAN が許可されていません",
         )
 
     def test_annotation_does_not_mutate_state_cert(self):

@@ -2,6 +2,7 @@ import html
 import xml.etree.ElementTree as ET
 
 from ..common import atomic_write_bytes, cert_url, log, utc_now, warn
+from ..policy import format_violation
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 FEED_ID = "urn:ctwatch:feed"
@@ -40,7 +41,10 @@ def _summary_html(domain, cert):
         else:
             lines.append("<p>ポリシー違反:</p>")
             lines.append("<ul>")
-            lines.extend(f"<li>{_escape(reason)}</li>" for reason in violations)
+            lines.extend(
+                f"<li>{_escape(format_violation(violation))}</li>"
+                for violation in violations
+            )
             lines.append("</ul>")
     return "\n".join(lines)
 

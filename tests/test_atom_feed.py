@@ -167,8 +167,8 @@ class AtomFeedNotifierTest(unittest.TestCase):
         compliant["policy_violations"] = []
         violating = make_cert("cert-2", "example.com")
         violating["policy_violations"] = [
-            "issuer が許可されていません",
-            "SAN <bad> & が許可されていません",
+            {"code": "issuer_not_allowed"},
+            {"code": "san_not_allowed", "san": "<bad> &"},
         ]
         with redirect_stderr(io.StringIO()):
             atom_feed.notify_domain(
@@ -188,7 +188,9 @@ class AtomFeedNotifierTest(unittest.TestCase):
         self.assertIn("ポリシー: 適合", entries[0].findtext(q("summary")))
         violating_summary = entries[1].findtext(q("summary"))
         self.assertIn("ポリシー違反", violating_summary)
-        self.assertIn("SAN &lt;bad&gt; &amp; が許可されていません", violating_summary)
+        self.assertIn(
+            "SAN が許可されていません: &lt;bad&gt; &amp;", violating_summary
+        )
 
     def test_failure_and_recovery_entries(self):
         with redirect_stderr(io.StringIO()):

@@ -1,3 +1,4 @@
+import copy
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -34,9 +35,18 @@ def _load_state(path):
 
 def _new_certificates(prev_certs, current_certs):
     seen = set(prev_certs or {})
-    new = [cert for cert_id, cert in current_certs.items() if cert_id not in seen]
-    new.sort(key=lambda c: c.get("not_before") or "", reverse=True)
-    return new
+    new = {
+        cert_id: cert
+        for cert_id, cert in current_certs.items()
+        if cert_id not in seen
+    }
+    return dict(
+        sorted(
+            new.items(),
+            key=lambda item: item[1].get("not_before") or "",
+            reverse=True,
+        )
+    )
 
 
 def _parse_utc(value):
@@ -68,7 +78,16 @@ def _merge_certs(prev_certs, current_certs, now):
         for cert_id, cert in (prev_certs or {}).items()
         if cert_id in current_certs or not _is_old_cert(cert, now)
     }
-    merged.update(current_certs)
+    for cert_id, cert in current_certs.items():
+        previous = merged.get(cert_id)
+        if (
+            "policy_violations" not in cert
+            and isinstance(previous, dict)
+            and "policy_violations" in previous
+        ):
+            cert = dict(cert)
+            cert["policy_violations"] = previous["policy_violations"]
+        merged[cert_id] = cert
     return merged
 
 
@@ -144,6 +163,14 @@ def _prepare_notify_certs(policy, certs):
     return notify_certs
 
 
+def _store_policy_results(certs, new_by_id, notify_certs):
+    stored = dict(certs)
+    for cert_id, cert in zip(new_by_id, notify_certs):
+        if "policy_violations" in cert:
+            stored[cert_id] = copy.deepcopy(cert)
+    return stored
+
+
 def _test_notify(config, notifier):
     domain = config.test_notify_domain
     validate_domain(domain, source="CTWATCH_TEST_NOTIFY_DOMAIN")
@@ -193,23 +220,32 @@ def run(config):
 
         _clear_fetch_failure(domain, config, state, notifier)
         entry = state["domains"].get(domain)
+        stored_certs = certs
         if entry is not None:
-            new_certs = _new_certificates(entry.get("certs"), certs)
-            log(f"  {len(new_certs)} new certificate(s)")
-            if new_certs:
-                notify_certs = _prepare_notify_certs(policy, new_certs)
+            new_by_id = _new_certificates(entry.get("certs"), certs)
+            log(f"  {len(new_by_id)} new certificate(s)")
+            if new_by_id:
+                notify_certs = _prepare_notify_certs(policy, list(new_by_id.values()))
+                stored_certs = _store_policy_results(certs, new_by_id, notify_certs)
                 try:
                     notifier.notify_domain(domain, notify_certs, config)
                 except CtwatchError:
                     _persist(config, state, storage)
                     raise
         else:
-            baseline_certs = _new_certificates(None, certs) if config.notify_baseline else []
-            if baseline_certs:
+            baseline_by_id = (
+                _new_certificates(None, certs) if config.notify_baseline else {}
+            )
+            if baseline_by_id:
                 log(
-                    f"  no previous state; notifying {len(baseline_certs)} baseline certificate(s)"
+                    f"  no previous state; notifying {len(baseline_by_id)} baseline certificate(s)"
                 )
-                notify_certs = _prepare_notify_certs(policy, baseline_certs)
+                notify_certs = _prepare_notify_certs(
+                    policy, list(baseline_by_id.values())
+                )
+                stored_certs = _store_policy_results(
+                    certs, baseline_by_id, notify_certs
+                )
                 try:
                     notifier.notify_domain(domain, notify_certs, config)
                 except CtwatchError:
@@ -222,7 +258,7 @@ def run(config):
         now = datetime.now(timezone.utc)
         state["domains"][domain] = {
             "checked_at": utc_now(),
-            "certs": _merge_certs(prev_certs, certs, now),
+            "certs": _merge_certs(prev_certs, stored_certs, now),
         }
         _persist(config, state, storage)
 

@@ -5,6 +5,7 @@ import urllib.parse
 from ..common import cert_url, log, utc_now, warn
 from ..errors import CtwatchError, HttpError
 from ..github import GitHubClient
+from ..policy import format_violation
 
 DOMAIN_MARKER_RE = re.compile(r"<!--\s*ctwatch-domain:\s*([^\s]+)\s*-->")
 ERROR_MARKER = "<!-- ctwatch-fetch-errors -->"
@@ -165,7 +166,10 @@ def _comment_body(domain, certs, run_url):
                 lines.append("  - ポリシー: 適合")
             else:
                 lines.append("  - ポリシー違反:")
-                lines.extend(f"    - {_md(reason)}" for reason in violations)
+                lines.extend(
+                    f"    - {_md(format_violation(violation))}"
+                    for violation in violations
+                )
     return "\n".join(lines) + "\n"
 
 
