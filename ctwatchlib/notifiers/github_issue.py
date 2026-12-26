@@ -107,7 +107,7 @@ def _load_issue_index(client, label):
     return index
 
 
-def _issue_body(domain):
+def _issue_body(domain, policy_file):
     return (
         f"<!-- ctwatch-domain: {domain} -->\n"
         f"# ctwatch: {domain}\n"
@@ -116,7 +116,7 @@ def _issue_body(domain):
         "新しい証明書が検出されたときだけ自動でコメントされます。\n"
         "\n"
         f"- 監視対象: `{domain}`（サブドメインを含む）\n"
-        "- 設定ファイル: `domains.txt`\n"
+        f"- 設定ファイル: {_code(policy_file)}\n"
     )
 
 
@@ -130,8 +130,14 @@ def _run_url():
 
 
 def _comment_body(domain, certs, run_url):
+    has_violations = any(cert.get("policy_violations") for cert in certs)
+    title = (
+        "## 新しい証明書を検出（ポリシー違反）"
+        if has_violations
+        else "## 新しい証明書を検出"
+    )
     lines = [
-        f"## 新しい証明書を検出 ({utc_now()})",
+        f"{title} ({utc_now()})",
         "",
         f"ドメイン: `{domain}`",
         "",
@@ -143,26 +149,33 @@ def _comment_body(domain, certs, run_url):
         matches = cert.get("matches") or [cert.get("match") or ""]
         san = ", ".join(str(m) for m in matches)
         url = cert_url(cert)
-        heading = f"- [{_code(cert_id)}]({url})" if url else f"- {_code(cert_id)}"
+        cert_heading = f"- [{_code(cert_id)}]({url})" if url else f"- {_code(cert_id)}"
         lines.extend(
             [
-                heading,
+                cert_heading,
                 f"  - SAN: {_code(san)}",
                 f"  - issuer: {_code(cert.get('issuer') or 'unknown')}",
                 f"  - serial: {_code(cert.get('serial_hex') or '?')}",
                 f"  - 有効期間: {_code((cert.get('not_before') or '?') + ' -> ' + (cert.get('not_after') or '?'))}",
             ]
         )
+        violations = cert.get("policy_violations")
+        if violations is not None:
+            if not violations:
+                lines.append("  - ポリシー: 適合")
+            else:
+                lines.append("  - ポリシー違反:")
+                lines.extend(f"    - {_md(reason)}" for reason in violations)
     return "\n".join(lines) + "\n"
 
 
-def _create_issue(client, domain, label):
+def _create_issue(client, domain, label, policy_file):
     resp = client.request(
         "POST",
         f"/repos/{client.repo}/issues",
         json_body={
             "title": f"[ctwatch] {domain}",
-            "body": _issue_body(domain),
+            "body": _issue_body(domain, policy_file),
             "labels": [label],
         },
     )
@@ -270,7 +283,7 @@ def notify_domain(domain, new_certs, config):
     entry = index.get(domain)
     if entry is None:
         _ensure_label(client, label)
-        number = _create_issue(client, domain, label)
+        number = _create_issue(client, domain, label, str(config.policy_file))
     else:
         number = entry["number"]
         if entry["state"] == "closed":

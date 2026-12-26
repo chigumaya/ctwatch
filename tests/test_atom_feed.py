@@ -162,6 +162,34 @@ class AtomFeedNotifierTest(unittest.TestCase):
         _, entries = self.parse_feed()
         self.assertIsNone(entries[0].find(q("link")))
 
+    def test_policy_result_is_rendered_in_entry(self):
+        compliant = make_cert("cert-1", "example.com")
+        compliant["policy_violations"] = []
+        violating = make_cert("cert-2", "example.com")
+        violating["policy_violations"] = [
+            "issuer が許可されていません",
+            "SAN <bad> & が許可されていません",
+        ]
+        with redirect_stderr(io.StringIO()):
+            atom_feed.notify_domain(
+                "example.com", [compliant, violating], self.config
+            )
+
+        text = self.feed_path.read_text(encoding="utf-8")
+        self.assertNotIn("<bad>", text)
+        _, entries = self.parse_feed()
+        self.assertEqual(
+            [entry.findtext(q("title")) for entry in entries],
+            [
+                "[ctwatch] example.com: cert-1",
+                "[ctwatch] example.com: cert-2（ポリシー違反）",
+            ],
+        )
+        self.assertIn("ポリシー: 適合", entries[0].findtext(q("summary")))
+        violating_summary = entries[1].findtext(q("summary"))
+        self.assertIn("ポリシー違反", violating_summary)
+        self.assertIn("SAN &lt;bad&gt; &amp; が許可されていません", violating_summary)
+
     def test_failure_and_recovery_entries(self):
         with redirect_stderr(io.StringIO()):
             atom_feed.notify_failure(

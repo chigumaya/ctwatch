@@ -7,6 +7,7 @@ CTログを監視するスクリプト。小規模向け。
 ### できること
 
 - 監視対象ドメイン名についての証明書が発行されたことの検知・通知
+- 設定した証明書ポリシー（issuer / SAN）に照らした判定（通知に違反理由を表示）
 
 ### できないこと
 
@@ -14,8 +15,9 @@ CTログを監視するスクリプト。小規模向け。
   - 一定間隔ごとの監視であり、CTログに登録された瞬間に検知するようなしくみではない
   - [Gungnir](https://github.com/g0ldencybersec/gungnir)、[CertStream](https://certstream.calidog.io/)などが対応しているので、必要ならそちらを利用すべし
 - ドメイン名以外の情報（組織名やIPアドレス証明書など）にもとづく証明書発行の検知
-- 意図した証明書発行と意図しない証明書発行の区別
+- 意図した証明書発行と意図しない証明書発行の最終的な区別
   - あくまで「証明書が発行された」という事実を監視するものであって、それが意図されたものかどうかは判断しない
+  - ポリシー判定は確認の補助情報として表示するが、ポリシーに適合していてもDNSやWebサーバの乗っ取りによる発行はあり得るため、新規発行は適合・違反にかかわらず必ず通知する
   - 最終的な目標はこの判断をおこなうことだが、その判断の前処理として証明書が発行された事実を知るために使うのがこのスクリプト
 - サーバにインストールした証明書の更新検知
   - あくまで「証明書が発行された」という事実を監視するものであって、それがwebサーバに適切にデプロイされたかどうかを監視するものではない
@@ -30,7 +32,7 @@ CTログを監視するスクリプト。小規模向け。
 1. cron、systemd-timer、github workflowなどからスクリプトを起動
 2. `fetcher`が監視対象ドメインの証明書情報をCTログAPIから取得
 3. `storage`から復元した前回の状態と証明書`id`で比較し、新規証明書を抽出
-4. 新規証明書があれば `notifier`が通知
+4. 新規証明書があれば `policy.py` の証明書ポリシーで判定し、`notifier`が通知
 5. 処理したドメインから順に状態を保存する
 
 同梱のプラグイン:
@@ -55,15 +57,46 @@ CTログを監視するスクリプト。小規模向け。
 
 ## 使い方
 
-### 1. 監視対象ドメイン名を設定
+### 1. 監視対象ドメインと証明書ポリシーを設定
 
 ```console
-% vi domains.txt
+% vi policy.py
 ```
 
-- 1行1ドメイン名、`#` ではじまる行はコメント
-- 指定したドメイン名のサブドメインも自動的に監視対象になる
-- 重複するドメインは警告を出して無視される
+`policy.py` は Python の辞書・リストリテラルとして記述する。`ast.literal_eval` で読み込むため、Python のコードは実行されず、`#` コメントも使える。
+
+```python
+# ctwatch 証明書ポリシー設定
+{
+    "version": 1,
+    "domains": [
+        {
+            "domain": "example.com",
+            # 任意: 許可する issuer（完全一致）
+            "issuers": ["Let's Encrypt"],
+            # 任意: 監視対象ドメイン配下で許可する SAN（完全一致）
+            "sans": ["example.com", "*.example.com"],
+        },
+        {
+            # 任意: このドメインの証明書発行自体を違反扱いにする
+            "domain": "brand.example",
+            "allow_certificates": False,
+        },
+    ],
+}
+```
+
+- `domain` は必須。指定したドメインのサブドメインも自動的に監視対象になる。大文字小文字と末尾の `.` は正規化される
+- `issuers` と `sans` は任意で、省略した項目はチェックしない
+- `issuers` は証明書の `issuer` と完全一致で比較する。表記揺れは正規化しない
+- `sans` は、証明書の SAN のうち監視対象ドメイン配下のものだけを対象に、設定値と完全一致で比較する。監視対象外の SAN は無視する
+  - `*.example.com` は SAN `*.example.com` だけに一致し、`foo.example.com` には一致しない。両方許可する場合は両方を列挙する
+  - 監視対象ドメイン配下の SAN が1つもない証明書は違反扱いになる
+  - `sans` に監視対象ドメイン外の名前は書けない（設定エラー）
+- `allow_certificates: false` はそのドメインの証明書が検知された時点で違反扱いにする。`issuers` / `sans` とは併用できない
+- 空リスト、未知のキー、型違い、`version: 1` 以外は起動時エラーになる
+- `domains` 内の重複ドメインは警告を出して無視される
+- `issuers` は fetcher や API の応答によって表記が異なる可能性がある。初回通知や状態ファイルで実際の `issuer` を確認して設定し、fetcher を変更したときは見直す
 - ASCIIドメイン名のみ対応（IDNドメインはpunycodeに変換して記載）
 
 ドメイン名以外の監視には非対応。
@@ -114,7 +147,7 @@ python3 ctwatch.py "$@"
 | `CTWATCH_FETCHER` | `ctlogs-dev` | 使用する fetcher プラグイン名 |
 | `CTWATCH_STORAGE` | `localfile` | 使用する storage プラグイン名 |
 | `CTWATCH_NOTIFIER` | `atom-feed` | 使用する notifier プラグイン名 |
-| `CTWATCH_DOMAINS_FILE` | `domains.txt` | 監視対象ドメインのファイル |
+| `CTWATCH_POLICY_FILE` | `policy.py` | 監視対象ドメインと証明書ポリシーのファイル |
 | `CTWATCH_STATE_FILE` | `state/certs.json` | 状態ファイルのパス |
 | `CTWATCH_FEED_FILE` | `ctwatch.atom` | `atom-feed` の出力先ファイル |
 | `CTWATCH_FEED_MAX_ENTRIES` | `100` | `atom-feed` に残す最大エントリ数（古いものから削除） |
@@ -240,7 +273,7 @@ WantedBy=timers.target
 
 ## ユースケースごとの設定例
 
-いずれの場合も`domains.txt`を記述しておく。
+いずれの場合も`policy.py`を記述しておく。
 
 ### ローカルで監視し、RSSリーダーに通知する
 
@@ -315,8 +348,8 @@ githubの公式slack bot を通知先チャンネルに招待し、リポジト�
 ### GitHub Actionsで動かす(サーバレス監視)
 
 1. 監視用のリポジトリを作成する
-2. `domains.txt`と`.github/workflows/ctwatch.yml`をcommit、pushする
-    - `domains.txt`は前述の1行1ドメイン名の形式で作成
+2. `policy.py`と`.github/workflows/ctwatch.yml`をcommit、pushする
+    - `policy.py`は前述の形式で監視対象ドメインとポリシーを記述して作成
     - `ctwatch.yml`はこのリポジトリ(`chigumaya/ctwatch`)に含まれるものを自分の環境にあわせて修正
     - `ctwatch.py`や`ctwatchlib/`などのスクリプト類は実行時に取得されるので不要、`ctwatch.sh`も不要
 
@@ -405,11 +438,11 @@ ctlog監視ツール ctwatch（https://github.com/chigumaya/ctwatch ）を、
 
 構成:
 1. 公開リポジトリ chigumaya/ctwatch をワークスペース内にcloneする
-2. 監視対象ドメインを書いた domains.txt と、状態ファイル
+2. 監視対象ドメインと証明書ポリシーを書いた policy.py と、状態ファイル
    state/certs.json をワークスペース内に置く
 3. hook（ポーリングスクリプト）で30分おきに ctwatch.py を実行する。
    環境変数は CTWATCH_NOTIFIER=null（何もしないnotifier）、
-   CTWATCH_NOTIFY_BASELINE=false、CTWATCH_DOMAINS_FILE と
+   CTWATCH_NOTIFY_BASELINE=false、CTWATCH_POLICY_FILE と
    CTWATCH_STATE_FILE で上記ファイルを指定する
 4. hookは実行前後の state/certs.json の証明書ID集合を比較し、
    増えた証明書があればその詳細（ドメイン、SAN、issuer、
@@ -495,6 +528,8 @@ def save(config):
 ```python
 def notify_domain(domain, new_certs, config):
     """domain の新規証明書リスト new_certs を通知する。
+    ポリシー設定がある場合、各証明書 dict のコピーに
+    policy_violations（違反理由のリスト、適合なら空リスト）が付く。
     失敗時は CtwatchError を送出する。"""
 
 def notify_failure(domain, error, config):  # 任意
@@ -545,6 +580,17 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - 通知に成功したドメインから順に状態を保存するため、途中で失敗しても通知済みのドメインは次回重複通知されない
 - `github-artifacts` の保持期間はワークフローの `retention-days: 90`。90 日以上実行されないと状態が消え、ベースラインから再開する
 
+### 証明書ポリシー判定
+
+- `policy.py` は起動時に `ctwatchlib/policy.py` で構文・型・キーを検証し、不正なら取得や通知の前にエラー終了する
+- 判定対象は新規に検知した証明書（初回のベースライン通知を含む）だけ。状態に保存済みの証明書はポリシーを変更しても再判定・再通知しない
+- `CTWATCH_NOTIFY_BASELINE=false` の場合、初回の既存証明書は通知もポリシー判定もされず、状態に記録されるだけになる
+- ポリシーが設定されたドメイン（`issuers` / `sans` のいずれか、または `allow_certificates: false`）では、通知用の証明書 dict のコピーに `policy_violations` を付ける。状態ファイルには保存しない
+- `allow_certificates: false` はそのドメインの証明書をすべて違反とする
+- `issuers` は完全一致、`sans` は監視対象ドメイン配下の SAN と完全一致。`sans` を設定して監視対象ドメイン配下の SAN が1つもない場合も違反
+- ポリシーに適合しても違反しても新規証明書は必ず通知し、notifier が判定結果（「ポリシー: 適合」または違反理由）を表示する
+- `-v` 指定時はドメインごとに新規証明書件数と違反件数をログ出力する
+
 ### 証明書取得失敗・回復の通知
 
 - `fetcher` がドメインの取得に失敗したとき、`fetch_error` を状態に保存する
@@ -563,6 +609,7 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - 実行開始時に `ctwatch.atom` がなければ、エントリ0件の有効な Atom フィードを作成する（証明書が0件でも URL を購読できる）
 - 初回実行時は既存証明書がベースラインとしてエントリ出力される（`CTWATCH_NOTIFY_BASELINE=false` の場合はエントリを追加しない）
 - エントリ ID は `urn:ctwatch:cert:{domain}:{cert_id}`。同じドメイン・同じ証明書のエントリは重複追加しない
+- ポリシー設定がある場合、タイトルに「（ポリシー違反）」を付け、summary に判定結果と違反理由を表示する
 - 新しいエントリを先頭に追加し、`CTWATCH_FEED_MAX_ENTRIES` を超えた古いエントリから削除する
 - 既存のフィードが壊れている場合は警告ログを出して新しいフィードで置き換える
 - フィードの Web サーバへの配置や配信設定はスクリプトでは行わないので、必要に応じて cron やデプロイスクリプトを用意する
@@ -576,7 +623,8 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - 手動で close された issue は reopen してから追記する
 - 同じドメインの issue が複数見つかった場合は、最小番号の issue を使い警告ログを出す（削除はしない）
 - 取得失敗・回復の通知は同じラベルの `[ctwatch] fetch errors` issue にまとめてコメントする
-- `domains.txt` から外したドメインの issue はそのまま残る
+- ポリシー設定があるドメインでは、コメントにポリシー判定（適合 / 違反理由）を追記する
+- `policy.py` から外したドメインの issue はそのまま残る
 
 issue の更新を Slack / メール / GitHub アプリで受け取るには、GitHub 側の通知設定や公式 Slack 連携など一般的な方法が使える。スクリプトから直接 Slack 等へ通知したい場合は `slack-webhook` など別の notifier を使う。
 

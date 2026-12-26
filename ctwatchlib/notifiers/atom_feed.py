@@ -33,6 +33,15 @@ def _summary_html(domain, cert):
     lines = [f"<p>ドメイン: <code>{_escape(domain)}</code></p>", "<ul>"]
     lines.extend(f"<li>{label}: {value}</li>" for label, value in items)
     lines.append("</ul>")
+    violations = cert.get("policy_violations")
+    if violations is not None:
+        if not violations:
+            lines.append("<p>ポリシー: 適合</p>")
+        else:
+            lines.append("<p>ポリシー違反:</p>")
+            lines.append("<ul>")
+            lines.extend(f"<li>{_escape(reason)}</li>" for reason in violations)
+            lines.append("</ul>")
     return "\n".join(lines)
 
 
@@ -41,7 +50,10 @@ def _new_entry(domain, cert, now):
     entry_id = f"urn:ctwatch:cert:{domain}:{cert_id}"
     entry = ET.Element(_q("entry"))
     ET.SubElement(entry, _q("id")).text = entry_id
-    ET.SubElement(entry, _q("title")).text = f"[ctwatch] {domain}: {cert_id}"
+    title = f"[ctwatch] {domain}: {cert_id}"
+    if cert.get("policy_violations"):
+        title += "（ポリシー違反）"
+    ET.SubElement(entry, _q("title")).text = title
     ET.SubElement(entry, _q("updated")).text = now
     url = cert_url(cert)
     if url:
