@@ -162,6 +162,27 @@ class AtomFeedNotifierTest(unittest.TestCase):
         _, entries = self.parse_feed()
         self.assertIsNone(entries[0].find(q("link")))
 
+    def test_failure_and_recovery_entries(self):
+        with redirect_stderr(io.StringIO()):
+            atom_feed.notify_failure(
+                "example.com", "HTTP 500 <bad> & broken", self.config
+            )
+            atom_feed.notify_recovery("example.com", self.config)
+
+        text = self.feed_path.read_text(encoding="utf-8")
+        self.assertNotIn("<bad>", text)
+        _, entries = self.parse_feed()
+        self.assertEqual(
+            [entry.findtext(q("title")) for entry in entries],
+            [
+                "[ctwatch] example.com: 証明書取得が回復",
+                "[ctwatch] example.com: 証明書取得エラー",
+            ],
+        )
+        failure_summary = entries[1].findtext(q("summary"))
+        self.assertIn("example.com", failure_summary)
+        self.assertIn("HTTP 500 &lt;bad&gt; &amp; broken", failure_summary)
+
     def test_invalid_existing_feed_is_replaced(self):
         self.feed_path.write_text("<not-a-feed>", encoding="utf-8")
         err = io.StringIO()

@@ -50,6 +50,18 @@ class ValidateStateTest(unittest.TestCase):
             {"domains": {"example.com": []}},
             {"domains": {"example.com": {"certs": []}}},
             {"domains": {"example.com": {"certs": {"cert-1": []}}}},
+            {"domains": {"example.com": {"fetch_error": "boom"}}},
+            {
+                "domains": {
+                    "example.com": {
+                        "fetch_error": {
+                            "message": "boom",
+                            "since": "2026-01-01T00:00:00Z",
+                            "notified": "yes",
+                        }
+                    }
+                }
+            },
         ):
             with self.subTest(state=state):
                 with self.assertRaises(CtwatchError):
@@ -62,7 +74,14 @@ class ValidateStateTest(unittest.TestCase):
                     "example.com": {
                         "checked_at": "2026-01-01T00:00:00Z",
                         "certs": {"cert-1": {"id": "cert-1"}},
-                    }
+                    },
+                    "error.example.com": {
+                        "fetch_error": {
+                            "message": "HTTP 500",
+                            "since": "2026-01-01T00:00:00Z",
+                            "notified": True,
+                        }
+                    },
                 }
             }
         )

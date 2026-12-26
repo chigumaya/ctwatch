@@ -401,7 +401,90 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("HTTP 500", proc.stderr)
         state = self.state_json()
         self.assertIn("cert-1", state["domains"]["example.com"]["certs"])
-        self.assertNotIn("fail.example.com", state["domains"])
+        failure = state["domains"]["fail.example.com"]["fetch_error"]
+        self.assertTrue(failure["notified"])
+        self.assertIn("HTTP 500", failure["message"])
+        self.assertEqual(len(self.mock.issues), 1)
+        self.assertEqual(self.mock.issues[0]["title"], "[ctwatch] fetch errors")
+        self.assertEqual(len(self.mock.comments), 1)
+        self.assertIn("fail.example.com", self.mock.comments[0]["body"])
+
+    def test_fetch_failure_and_recovery_notify_once(self):
+        self.mock.ctlogs_fail.add("example.com")
+
+        first = self.run_ctwatch(expect=1)
+
+        self.assertIn("HTTP 500", first.stderr)
+        self.assertEqual(len(self.mock.issues), 1)
+        self.assertEqual(self.mock.issues[0]["title"], "[ctwatch] fetch errors")
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertIn("example.com", body)
+        self.assertIn("HTTP 500", body)
+        failure = self.state_json()["domains"]["example.com"]["fetch_error"]
+        self.assertTrue(failure["notified"])
+        since = failure["since"]
+
+        second = self.run_ctwatch(expect=1)
+
+        self.assertIn("HTTP 500", second.stderr)
+        self.assertEqual(len(self.mock.issues), 1)
+        self.assertEqual(len(self.mock.comments), 1)
+        failure = self.state_json()["domains"]["example.com"]["fetch_error"]
+        self.assertTrue(failure["notified"])
+        self.assertEqual(failure["since"], since)
+
+        self.mock.ctlogs_fail.remove("example.com")
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        third = self.run_ctwatch()
+
+        self.assertEqual(third.stderr, "")
+        self.assertEqual(len(self.mock.issues), 1)
+        self.assertEqual(len(self.mock.comments), 2)
+        self.assertIn("回復", self.mock.comments[1]["body"])
+        self.assertIn("example.com", self.mock.comments[1]["body"])
+        self.assertNotIn(
+            "fetch_error", self.state_json()["domains"]["example.com"]
+        )
+
+        fourth = self.run_ctwatch()
+
+        self.assertEqual(fourth.stderr, "")
+        self.assertEqual(len(self.mock.comments), 2)
+
+    def test_fetch_failure_notification_retries_when_notifier_fails(self):
+        self.mock.ctlogs_fail.add("example.com")
+        self.mock.slack_status = 500
+        slack_env = {
+            "CTWATCH_NOTIFIER": "slack-webhook",
+            "CTWATCH_GITHUB_TOKEN": None,
+            "CTWATCH_REPO": None,
+        }
+
+        first = self.run_ctwatch(expect=1, **slack_env)
+
+        self.assertIn("failed to notify fetch failure for example.com", first.stderr)
+        self.assertNotIn(self.base_env["CTWATCH_SLACK_WEBHOOK_URL"], first.stderr)
+        self.assertFalse(
+            self.state_json()["domains"]["example.com"]["fetch_error"]["notified"]
+        )
+        self.assertEqual(self.mock.slack, [])
+
+        self.mock.slack_status = 200
+        second = self.run_ctwatch(expect=1, **slack_env)
+
+        self.assertEqual(second.stderr.count("failed to notify"), 0)
+        self.assertEqual(len(self.mock.slack), 1)
+        self.assertIn("example.com", self.mock.slack[0]["text"])
+        self.assertIn("HTTP 500", self.mock.slack[0]["text"])
+        self.assertTrue(
+            self.state_json()["domains"]["example.com"]["fetch_error"]["notified"]
+        )
+
+        third = self.run_ctwatch(expect=1, **slack_env)
+
+        self.assertIn("HTTP 500", third.stderr)
+        self.assertEqual(len(self.mock.slack), 1)
 
     def test_notify_failure_keeps_unsent_domain_unnotified(self):
         self.write_domains(["a.example.com", "b.example.com"])
@@ -506,7 +589,10 @@ class CtwatchTest(unittest.TestCase):
 
         self.assertIn("ERROR: invalid JSON response", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
-        self.assertEqual(self.mock.issues, [])
+        self.assertEqual(len(self.mock.issues), 1)
+        self.assertEqual(self.mock.issues[0]["title"], "[ctwatch] fetch errors")
+        self.assertEqual(len(self.mock.comments), 1)
+        self.assertIn("invalid JSON response", self.mock.comments[0]["body"])
 
     def test_github_artifacts_latest_is_found_across_pages(self):
         prev_state = {

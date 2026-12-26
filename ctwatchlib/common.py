@@ -64,6 +64,17 @@ def validate_state(state, source="state"):
     for domain, entry in state["domains"].items():
         if not isinstance(entry, dict):
             raise CtwatchError(f"invalid state for domain {domain!r}: {source}")
+        fetch_error = entry.get("fetch_error")
+        if fetch_error is not None:
+            if (
+                not isinstance(fetch_error, dict)
+                or not isinstance(fetch_error.get("message"), str)
+                or not isinstance(fetch_error.get("since"), str)
+                or not isinstance(fetch_error.get("notified"), bool)
+            ):
+                raise CtwatchError(
+                    f"invalid fetch_error for domain {domain!r}: {source}"
+                )
         certs = entry.get("certs")
         if certs is None:
             continue

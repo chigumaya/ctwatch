@@ -121,6 +121,29 @@ def prepare(config):
     log(f"  created empty atom feed at {path}")
 
 
+def _write_new_entries(config, tree, new_entries, now):
+    root = tree.getroot()
+    updated = root.find(_q("updated"))
+    if updated is None:
+        updated = ET.SubElement(root, _q("updated"))
+    updated.text = now
+
+    _insert_entries(root, new_entries)
+    for old in _entries(root)[config.feed_max_entries:]:
+        root.remove(old)
+
+    _write_feed(config.feed_file, tree)
+
+
+def _event_entry(entry_id, title, summary_html, now):
+    entry = ET.Element(_q("entry"))
+    ET.SubElement(entry, _q("id")).text = entry_id
+    ET.SubElement(entry, _q("title")).text = title
+    ET.SubElement(entry, _q("updated")).text = now
+    ET.SubElement(entry, _q("summary"), {"type": "html"}).text = summary_html
+    return entry
+
+
 def notify_domain(domain, new_certs, config):
     path = config.feed_file
     now = utc_now()
@@ -143,14 +166,51 @@ def notify_domain(domain, new_certs, config):
         log(f"  atom feed already has these entries ({path})")
         return
 
-    updated = root.find(_q("updated"))
-    if updated is None:
-        updated = ET.SubElement(root, _q("updated"))
-    updated.text = now
-
-    _insert_entries(root, new_entries)
-    for old in _entries(root)[config.feed_max_entries:]:
-        root.remove(old)
-
-    _write_feed(path, tree)
+    _write_new_entries(config, tree, new_entries, now)
     log(f"  wrote {len(new_entries)} atom entry(ies) to {path}")
+
+
+def notify_failure(domain, error, config):
+    path = config.feed_file
+    now = utc_now()
+    tree = _load_feed(path)
+    if tree is None:
+        tree = _new_feed(now)
+    root = tree.getroot()
+
+    entry_id = f"urn:ctwatch:fetch-error:{domain}:{now}"
+    if entry_id in _entry_ids(_entries(root)):
+        log(f"  atom feed already has this entry ({path})")
+        return
+    summary = (
+        f"<p>ドメイン: <code>{_escape(domain)}</code></p>"
+        f"<p>証明書の取得に失敗しました:</p><pre>{_escape(error)}</pre>"
+    )
+    entry = _event_entry(
+        entry_id, f"[ctwatch] {domain}: 証明書取得エラー", summary, now
+    )
+    _write_new_entries(config, tree, [entry], now)
+    log(f"  wrote fetch failure atom entry to {path}")
+
+
+def notify_recovery(domain, config):
+    path = config.feed_file
+    now = utc_now()
+    tree = _load_feed(path)
+    if tree is None:
+        tree = _new_feed(now)
+    root = tree.getroot()
+
+    entry_id = f"urn:ctwatch:fetch-recovery:{domain}:{now}"
+    if entry_id in _entry_ids(_entries(root)):
+        log(f"  atom feed already has this entry ({path})")
+        return
+    summary = (
+        f"<p>ドメイン: <code>{_escape(domain)}</code></p>"
+        "<p>証明書の取得が回復しました。</p>"
+    )
+    entry = _event_entry(
+        entry_id, f"[ctwatch] {domain}: 証明書取得が回復", summary, now
+    )
+    _write_new_entries(config, tree, [entry], now)
+    log(f"  wrote fetch recovery atom entry to {path}")

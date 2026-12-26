@@ -432,10 +432,10 @@ ctlog監視ツール ctwatch（https://github.com/chigumaya/ctwatch ）を、
   意図的に検出させる方法でよいが、テストであることを明示すること
 ```
 
-このプロンプトはMuse固有のアーキテクチャ(hookや永続ワークスペースなど)を前提にしているので、他のAIエージェントにそのまま与えても「そんなしくみはない」と怒られたり、おかしなな動作をするような設定をするかもしれない。追加プロンプトとして以下の2点を与えると適切に動作する可能性が高まると思われる。
+このプロンプトはMuse固有のアーキテクチャ(hookや永続ワークスペースなど)を前提にしているので、他のAIエージェントにそのまま与えても「そんなしくみはない」と怒られたり、おかしな動作をするような設定をするかもしれない。追加プロンプトとして以下の2点を与えると適切に動作する可能性が高まると思われる。
 
-- hookが使えない場合は定時タスクで代替して適切な間隔で実行する
-- stateが実行をまたいで保持されることを確認する
+- hookが使えない場合は定時タスクで代替して適切な間隔で実行すること
+- stateが実行をまたいで保持されるのを確認すること
 
 
 ## 通知テスト
@@ -497,6 +497,14 @@ def notify_domain(domain, new_certs, config):
     """domain の新規証明書リスト new_certs を通知する。
     失敗時は CtwatchError を送出する。"""
 
+def notify_failure(domain, error, config):  # 任意
+    """fetcher の取得失敗を通知する。
+    失敗時は CtwatchError を送出する。"""
+
+def notify_recovery(domain, config):  # 任意
+    """取得失敗からの回復を通知する。
+    失敗時は CtwatchError を送出する。"""
+
 def prepare(config):  # 任意
     """実行開始時に通知先を初期化する（例: atom-feed の空フィード作成）。
     失敗時は CtwatchError を送出する。"""
@@ -518,6 +526,13 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
       "certs": {
         "cert-id": { "...": "証明書情報" }
       }
+    },
+    "failed.example.com": {
+      "fetch_error": {
+        "message": "HTTP 500 ...",
+        "since": "2026-01-02T00:00:00Z",
+        "notified": true
+      }
     }
   }
 }
@@ -529,6 +544,17 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - API から返されなくなった証明書は、有効期限切れから90日後に状態から削除される（API から返されている証明書は期限切れでも保持する）
 - 通知に成功したドメインから順に状態を保存するため、途中で失敗しても通知済みのドメインは次回重複通知されない
 - `github-artifacts` の保持期間はワークフローの `retention-days: 90`。90 日以上実行されないと状態が消え、ベースラインから再開する
+
+### 証明書取得失敗・回復の通知
+
+- `fetcher` がドメインの取得に失敗したとき、`fetch_error` を状態に保存する
+- 失敗通知は障害の初回のみ。設定した notifier の `notify_failure` で1回通知し、失敗が続く間は stderr のログだけで再通知しない
+- 取得に成功したら `fetch_error` を消し、失敗を通知済みだった場合は `notify_recovery` で回復を1回通知する
+- 失敗通知の送信自体に失敗した場合は `notified: false` のまま残し、次回の失敗時に再試行する。元の取得エラーは隠さず終了コード1になる
+- 通知先が `notify_failure` / `notify_recovery` を実装していない場合は警告を出して通知しない
+- 対象は `fetcher` の取得失敗のみで、notifier や storage の失敗は失敗通知の対象外
+- GitHub Issue への失敗・回復通知は、証明書用のドメイン issue とは別に `[ctwatch] fetch errors` issue を1つ作成してコメントする
+- Atom フィードには失敗・回復それぞれのエントリを追記する
 
 ### Atom フィード通知のしくみ
 
@@ -549,6 +575,7 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 - 2回目以降は同じ issue にコメントを追記する
 - 手動で close された issue は reopen してから追記する
 - 同じドメインの issue が複数見つかった場合は、最小番号の issue を使い警告ログを出す（削除はしない）
+- 取得失敗・回復の通知は同じラベルの `[ctwatch] fetch errors` issue にまとめてコメントする
 - `domains.txt` から外したドメインの issue はそのまま残る
 
 issue の更新を Slack / メール / GitHub アプリで受け取るには、GitHub 側の通知設定や公式 Slack 連携など一般的な方法が使える。スクリプトから直接 Slack 等へ通知したい場合は `slack-webhook` など別の notifier を使う。

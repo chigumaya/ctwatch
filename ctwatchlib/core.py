@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from . import plugins
 from .common import (
     atomic_write_json,
+    error,
     log,
     normalize_domain_line,
     utc_now,
@@ -98,6 +99,65 @@ def _persist(config, state, storage):
     storage.save(config)
 
 
+def _notify_fetch_failure(domain, message, config, notifier):
+    notify = getattr(notifier, "notify_failure", None)
+    if notify is None:
+        warn(
+            f"notifier {config.notifier!r} does not support fetch failure notifications"
+        )
+        return True
+    try:
+        notify(domain, message, config)
+    except CtwatchError as e:
+        error(f"failed to notify fetch failure for {domain}: {e}")
+        return False
+    return True
+
+
+def _record_fetch_failure(domain, exc, config, state, storage, notifier):
+    entry = state["domains"].get(domain)
+    previous = entry.get("fetch_error") if isinstance(entry, dict) else None
+    if not isinstance(previous, dict):
+        previous = None
+    message = str(exc) or exc.__class__.__name__
+    since = previous.get("since") if previous else None
+    if not isinstance(since, str) or not since:
+        since = utc_now()
+    notified = bool(previous.get("notified")) if previous else False
+    if not notified:
+        notified = _notify_fetch_failure(domain, message, config, notifier)
+    updated = dict(entry) if isinstance(entry, dict) else {}
+    updated["fetch_error"] = {
+        "message": message,
+        "since": since,
+        "notified": notified,
+    }
+    state["domains"][domain] = updated
+    _persist(config, state, storage)
+
+
+def _clear_fetch_failure(domain, config, state, notifier):
+    entry = state["domains"].get(domain)
+    if not isinstance(entry, dict):
+        return
+    failure = entry.get("fetch_error")
+    if not isinstance(failure, dict):
+        return
+    if failure.get("notified"):
+        notify = getattr(notifier, "notify_recovery", None)
+        if notify is not None:
+            try:
+                notify(domain, config)
+            except CtwatchError as e:
+                error(f"failed to notify fetch recovery for {domain}: {e}")
+    updated = dict(entry)
+    updated.pop("fetch_error", None)
+    if updated:
+        state["domains"][domain] = updated
+    else:
+        state["domains"].pop(domain, None)
+
+
 def _test_notify(config, notifier):
     domain = config.test_notify_domain
     validate_domain(domain, source="CTWATCH_TEST_NOTIFY_DOMAIN")
@@ -140,10 +200,11 @@ def run(config):
         log(f"Checking {domain}")
         try:
             certs = fetcher.fetch_domain_certs(domain, config)
-        except CtwatchError:
-            _persist(config, state, storage)
+        except CtwatchError as e:
+            _record_fetch_failure(domain, e, config, state, storage, notifier)
             raise
 
+        _clear_fetch_failure(domain, config, state, notifier)
         entry = state["domains"].get(domain)
         if entry is not None:
             new_certs = _new_certificates(entry.get("certs"), certs)

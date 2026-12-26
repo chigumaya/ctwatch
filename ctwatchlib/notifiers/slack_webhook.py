@@ -34,14 +34,49 @@ def format_message(domain, new_certs):
     return "\n".join(lines)
 
 
-def notify_domain(domain, new_certs, config):
+def format_failure_message(domain, error):
+    return "\n".join(
+        [
+            "*[ctwatch] 証明書の取得に失敗*",
+            f"ドメイン: `{_escape(domain)}`",
+            f"時刻: {utc_now()}",
+            f"エラー: {_escape(error)}",
+        ]
+    )
+
+
+def format_recovery_message(domain):
+    return "\n".join(
+        [
+            "*[ctwatch] 証明書の取得が回復*",
+            f"ドメイン: `{_escape(domain)}`",
+            f"時刻: {utc_now()}",
+        ]
+    )
+
+
+def _post_text(text, config):
     if not config.slack_webhook_url:
         raise ConfigError("CTWATCH_SLACK_WEBHOOK_URL is required for slack-webhook notifier")
-    payload = {"text": format_message(domain, new_certs)}
+    payload = {"text": text}
     try:
         http.request("POST", config.slack_webhook_url, json_body=payload, log=log)
     except HttpError as e:
         raise CtwatchError(f"failed to post Slack webhook: HTTP {e.status}") from None
     except CtwatchError:
         raise CtwatchError("failed to post Slack webhook: request error") from None
+
+
+def notify_domain(domain, new_certs, config):
+    _post_text(format_message(domain, new_certs), config)
     log(f"  notified slack webhook for {domain}")
+
+
+def notify_failure(domain, error, config):
+    _post_text(format_failure_message(domain, error), config)
+    log(f"  notified slack webhook fetch failure for {domain}")
+
+
+def notify_recovery(domain, config):
+    _post_text(format_recovery_message(domain), config)
+    log(f"  notified slack webhook recovery for {domain}")
