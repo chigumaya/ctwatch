@@ -106,6 +106,8 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(self.mock.comments[0]["issue"], issue["number"])
         self.assertIn("cert-2", self.mock.comments[0]["body"])
         self.assertIn("https://ctlogs.dev/cert/cert-2", self.mock.comments[0]["body"])
+        self.assertIn("policy.py", issue["body"])
+        self.assertNotIn(str(self.tmp), issue["body"])
 
     def test_new_domain_is_baseline_without_notification(self):
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
@@ -627,6 +629,39 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("issuer が許可されていません", body)
         self.assertIn("SAN が許可されていません: dev.example.com", body)
         self.assertNotIn("SAN が許可されていません: other.example.net", body)
+
+    def test_policy_baseline_notification_has_violations(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        self.run_ctwatch(CTWATCH_NOTIFY_BASELINE=None)
+
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertIn("## 新しい証明書を検出（ポリシー違反）", body)
+        self.assertIn("issuer が許可されていません", body)
+
+    def test_slack_policy_compliant_message(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Test CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        slack_env = {
+            "CTWATCH_NOTIFIER": "slack-webhook",
+            "CTWATCH_GITHUB_TOKEN": None,
+            "CTWATCH_REPO": None,
+        }
+        self.run_ctwatch(**slack_env)
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch(**slack_env)
+
+        self.assertEqual(len(self.mock.slack), 1)
+        text = self.mock.slack[0]["text"]
+        self.assertNotIn("ポリシー違反", text)
+        self.assertIn("ポリシー: 適合", text)
 
     def test_policy_allow_certificates_false_flags_new_cert(self):
         self.write_policy(

@@ -94,9 +94,14 @@ class PolicyLoadTest(unittest.TestCase):
             '{"version": 2, "domains": []}',
             '{"version": 1}',
             '{"version": 1, "domains": [], "extra": 1}',
+            '{2: "x", "version": 1, "domains": []}',
             '{"version": 1, "domains": {}}',
             '{"version": 1, "domains": ["example.com"]}',
             '{"version": 1, "domains": [{}]}',
+            '{"version": 1, "domains": [{2: "x", "domain": "example.com"}]}',
+            '{"version": True, "domains": []}',
+            '{"version": 1.0, "domains": []}',
+            '{"version": 1+0j, "domains": []}',
             '{"version": 1, "domains": [{"domain": "-bad.example"}]}',
             '{"version": 1, "domains": [{"domain": "example.com", "issuer": ["Test CA"]}]}',
             '{"version": 1, "domains": [{"domain": "example.com", "issuers": []}]}',
@@ -199,6 +204,16 @@ class PolicyEvaluationTest(unittest.TestCase):
             evaluate_cert(wildcard_only, concrete),
             ["SAN が許可されていません: foo.example.com"],
         )
+
+    def test_san_policy_falls_back_to_match_field(self):
+        policy = self.make_policy(sans=("example.com",))
+        cert = {
+            "id": "cert-1",
+            "match": "example.com",
+            "issuer": "Test CA",
+        }
+
+        self.assertEqual(evaluate_cert(policy, cert), [])
 
     def test_san_policy_without_relevant_san_is_violation(self):
         policy = self.make_policy(sans=("example.com",))

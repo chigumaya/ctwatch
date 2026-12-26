@@ -69,6 +69,10 @@ class Config:
     @classmethod
     def from_env(cls, env=None):
         e = os.environ if env is None else env
+        if e.get("CTWATCH_DOMAINS_FILE"):
+            raise ConfigError(
+                "CTWATCH_DOMAINS_FILE has been removed; use CTWATCH_POLICY_FILE"
+            )
 
         max_pages = _env_int(e, "CTWATCH_MAX_PAGES", 10)
         max_retries = _env_int(e, "CTWATCH_MAX_RETRIES", 4)

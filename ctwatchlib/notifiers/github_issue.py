@@ -107,7 +107,7 @@ def _load_issue_index(client, label):
     return index
 
 
-def _issue_body(domain, policy_file):
+def _issue_body(domain, policy_file_name):
     return (
         f"<!-- ctwatch-domain: {domain} -->\n"
         f"# ctwatch: {domain}\n"
@@ -116,7 +116,7 @@ def _issue_body(domain, policy_file):
         "新しい証明書が検出されたときだけ自動でコメントされます。\n"
         "\n"
         f"- 監視対象: `{domain}`（サブドメインを含む）\n"
-        f"- 設定ファイル: {_code(policy_file)}\n"
+        f"- 設定ファイル: {_code(policy_file_name)}\n"
     )
 
 
@@ -169,13 +169,13 @@ def _comment_body(domain, certs, run_url):
     return "\n".join(lines) + "\n"
 
 
-def _create_issue(client, domain, label, policy_file):
+def _create_issue(client, domain, label, policy_file_name):
     resp = client.request(
         "POST",
         f"/repos/{client.repo}/issues",
         json_body={
             "title": f"[ctwatch] {domain}",
-            "body": _issue_body(domain, policy_file),
+            "body": _issue_body(domain, policy_file_name),
             "labels": [label],
         },
     )
@@ -283,7 +283,7 @@ def notify_domain(domain, new_certs, config):
     entry = index.get(domain)
     if entry is None:
         _ensure_label(client, label)
-        number = _create_issue(client, domain, label, str(config.policy_file))
+        number = _create_issue(client, domain, label, config.policy_file.name)
     else:
         number = entry["number"]
         if entry["state"] == "closed":

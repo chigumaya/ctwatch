@@ -138,6 +138,10 @@ class ConfigTest(unittest.TestCase):
             Path("custom/policy.py"),
         )
 
+    def test_removed_domains_file_env_raises(self):
+        with self.assertRaises(ConfigError):
+            Config.from_env({"CTWATCH_DOMAINS_FILE": "domains.txt"})
+
     def test_ctlogs_api_key_defaults_and_overrides(self):
         self.assertEqual(Config.from_env({}).api_key, "")
         self.assertEqual(Config.from_env({"CTWATCH_API_KEY": "secret"}).api_key, "secret")

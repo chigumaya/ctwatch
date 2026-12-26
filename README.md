@@ -168,6 +168,8 @@ python3 ctwatch.py "$@"
 
 `CTWATCH_TEST_NOTIFY` と `CTWATCH_NOTIFY_BASELINE` は `true` / `false` / `1` / `0` / `yes` / `no` / `on` / `off`（大文字小文字不問）を受け付け、それ以外の値はエラーになる。
 
+`CTWATCH_DOMAINS_FILE` は廃止済みで、設定されている場合はエラーになる（`CTWATCH_POLICY_FILE` を使う）。
+
 ## スケジュール実行の例
 
 以下の例では1時間に1回起動しているが、実行間隔はそれぞれの環境に合わせて修正すべし。
@@ -583,6 +585,7 @@ GitLab に対応する場合も、`notifiers/gitlab_issue.py` や `storages/gitl
 ### 証明書ポリシー判定
 
 - `policy.py` は起動時に `ctwatchlib/policy.py` で構文・型・キーを検証し、不正なら取得や通知の前にエラー終了する
+- `CTWATCH_TEST_NOTIFY=true` の通知テストでは `policy.py` の読み込み・検証は行わない（`policy.py` がなくても実行できる）
 - 判定対象は新規に検知した証明書（初回のベースライン通知を含む）だけ。状態に保存済みの証明書はポリシーを変更しても再判定・再通知しない
 - `CTWATCH_NOTIFY_BASELINE=false` の場合、初回の既存証明書は通知もポリシー判定もされず、状態に記録されるだけになる
 - ポリシーが設定されたドメイン（`issuers` / `sans` のいずれか、または `allow_certificates: false`）では、通知用の証明書 dict のコピーに `policy_violations` を付ける。状態ファイルには保存しない

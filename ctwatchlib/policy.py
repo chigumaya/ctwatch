@@ -72,14 +72,22 @@ def _parse_sans(raw, domain, source):
     return tuple(normalized)
 
 
+def _validate_keys(mapping, allowed, source):
+    non_string = [key for key in mapping if not isinstance(key, str)]
+    if non_string:
+        names = ", ".join(repr(key) for key in non_string)
+        raise ConfigError(f"non-string key(s) in {source}: {names}")
+    unknown = set(mapping) - allowed
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ConfigError(f"unknown key(s) in {source}: {names}")
+
+
 def _parse_domain_entry(raw, path, index):
     source = f"domain entry #{index} in {path}"
     if not isinstance(raw, dict):
         raise ConfigError(f"{source} must be a mapping")
-    unknown = set(raw) - _DOMAIN_KEYS
-    if unknown:
-        names = ", ".join(sorted(unknown))
-        raise ConfigError(f"unknown key(s) in {source}: {names}")
+    _validate_keys(raw, _DOMAIN_KEYS, source)
     if "domain" not in raw:
         raise ConfigError(f"missing domain in {source}")
     domain = _normalize_domain(raw["domain"], source)
@@ -126,13 +134,11 @@ def load_policy(path):
 
     if not isinstance(data, dict):
         raise ConfigError(f"policy file {path} must contain a mapping")
-    unknown = set(data) - _TOP_LEVEL_KEYS
-    if unknown:
-        names = ", ".join(sorted(unknown))
-        raise ConfigError(f"unknown key(s) in policy file {path}: {names}")
-    if data.get("version") != POLICY_VERSION:
+    _validate_keys(data, _TOP_LEVEL_KEYS, f"policy file {path}")
+    version = data.get("version")
+    if type(version) is not int or version != POLICY_VERSION:
         raise ConfigError(
-            f"policy file {path} has unsupported version: {data.get('version')!r}"
+            f"policy file {path} has unsupported version: {version!r}"
         )
     raw_domains = data.get("domains")
     if not isinstance(raw_domains, list):
