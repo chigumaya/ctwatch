@@ -143,6 +143,8 @@ def load_policy(path):
     raw_domains = data.get("domains")
     if not isinstance(raw_domains, list):
         raise ConfigError(f"domains must be a list in policy file {path}")
+    if not raw_domains:
+        raise ConfigError(f"domains must not be empty in policy file {path}")
 
     policies = []
     seen = set()

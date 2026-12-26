@@ -564,11 +564,12 @@ class CtwatchTest(unittest.TestCase):
 
         self.assertIn("CTWATCH_SLACK_WEBHOOK_URL", proc.stderr)
 
-    def test_empty_policy_saves_empty_state(self):
+    def test_empty_policy_is_error(self):
         self.write_policy([])
-        self.run_ctwatch()
+        proc = self.run_ctwatch(expect=1)
 
-        self.assertEqual(self.state_json(), {"domains": {}})
+        self.assertIn("domains must not be empty", proc.stderr)
+        self.assertFalse(Path(self.base_env["CTWATCH_STATE_FILE"]).exists())
 
     def test_policy_domain_normalization(self):
         self.write_policy(["  Example.COM. "])

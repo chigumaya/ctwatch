@@ -93,6 +93,7 @@ class PolicyLoadTest(unittest.TestCase):
             "{}",
             '{"version": 2, "domains": []}',
             '{"version": 1}',
+            '{"version": 1, "domains": []}',
             '{"version": 1, "domains": [], "extra": 1}',
             '{2: "x", "version": 1, "domains": []}',
             '{"version": 1, "domains": {}}',
