@@ -44,11 +44,6 @@ def cert_url(cert):
     return "https://ctlogs.dev/cert/" + urllib.parse.quote(str(cert_id), safe="")
 
 
-def normalize_domain_line(line):
-    rest = line.split("#", 1)[0]
-    return rest.strip().lower().rstrip(".")
-
-
 def validate_domain(domain, source="domain list"):
     valid = bool(domain) and len(domain) <= 253
     if valid:

@@ -11,7 +11,6 @@ sys.path.insert(0, str(ROOT))
 
 from ctwatchlib.common import (  # noqa: E402
     atomic_write_bytes,
-    normalize_domain_line,
     validate_domain,
     validate_state,
 )
@@ -35,12 +34,6 @@ class DomainTest(unittest.TestCase):
     def test_validate_domain_accepts_valid(self):
         validate_domain("example.com")
         validate_domain("a-b.example.com")
-
-    def test_normalize_domain_line_does_not_join_tokens(self):
-        self.assertEqual(normalize_domain_line(" Example.COM. # comment"), "example.com")
-        self.assertEqual(
-            normalize_domain_line("example.com other.com"), "example.com other.com"
-        )
 
 
 class ValidateStateTest(unittest.TestCase):
@@ -137,6 +130,17 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(
             Config.from_env({"CTWATCH_NOTIFY_BASELINE": "0"}).notify_baseline
         )
+
+    def test_policy_file_defaults_and_override(self):
+        self.assertEqual(Config.from_env({}).policy_file, Path("policy.py"))
+        self.assertEqual(
+            Config.from_env({"CTWATCH_POLICY_FILE": "custom/policy.py"}).policy_file,
+            Path("custom/policy.py"),
+        )
+
+    def test_removed_domains_file_env_raises(self):
+        with self.assertRaises(ConfigError):
+            Config.from_env({"CTWATCH_DOMAINS_FILE": "domains.txt"})
 
     def test_ctlogs_api_key_defaults_and_overrides(self):
         self.assertEqual(Config.from_env({}).api_key, "")

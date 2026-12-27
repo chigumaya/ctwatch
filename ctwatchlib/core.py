@@ -1,3 +1,4 @@
+import copy
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -6,41 +7,19 @@ from .common import (
     atomic_write_json,
     error,
     log,
-    normalize_domain_line,
     utc_now,
     validate_domain,
     validate_state,
     warn,
 )
-from .errors import ConfigError, CtwatchError
+from .errors import CtwatchError
+from .policy import annotate_certs, is_configured, load_policy
 
 CERT_RETENTION_DAYS = 90
 
 FETCHER_FUNCTIONS = ["fetch_domain_certs"]
 STORAGE_FUNCTIONS = ["restore", "save"]
 NOTIFIER_FUNCTIONS = ["notify_domain"]
-
-
-def _read_domains(path):
-    if not path.exists():
-        raise ConfigError(f"domains file not found: {path}")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        raise CtwatchError(f"failed to read domains file: {path}: {e}") from e
-    domains = []
-    seen = set()
-    for raw in text.splitlines():
-        domain = normalize_domain_line(raw)
-        if not domain:
-            continue
-        validate_domain(domain, source=str(path))
-        if domain in seen:
-            warn(f"duplicate domain in {path}: {domain}")
-            continue
-        seen.add(domain)
-        domains.append(domain)
-    return domains
 
 
 def _load_state(path):
@@ -56,9 +35,18 @@ def _load_state(path):
 
 def _new_certificates(prev_certs, current_certs):
     seen = set(prev_certs or {})
-    new = [cert for cert_id, cert in current_certs.items() if cert_id not in seen]
-    new.sort(key=lambda c: c.get("not_before") or "", reverse=True)
-    return new
+    new = {
+        cert_id: cert
+        for cert_id, cert in current_certs.items()
+        if cert_id not in seen
+    }
+    return dict(
+        sorted(
+            new.items(),
+            key=lambda item: item[1].get("not_before") or "",
+            reverse=True,
+        )
+    )
 
 
 def _parse_utc(value):
@@ -90,7 +78,16 @@ def _merge_certs(prev_certs, current_certs, now):
         for cert_id, cert in (prev_certs or {}).items()
         if cert_id in current_certs or not _is_old_cert(cert, now)
     }
-    merged.update(current_certs)
+    for cert_id, cert in current_certs.items():
+        previous = merged.get(cert_id)
+        if (
+            "policy_violations" not in cert
+            and isinstance(previous, dict)
+            and "policy_violations" in previous
+        ):
+            cert = dict(cert)
+            cert["policy_violations"] = previous["policy_violations"]
+        merged[cert_id] = cert
     return merged
 
 
@@ -158,6 +155,22 @@ def _clear_fetch_failure(domain, config, state, notifier):
         state["domains"].pop(domain, None)
 
 
+def _prepare_notify_certs(policy, certs):
+    notify_certs = annotate_certs(policy, certs)
+    if is_configured(policy):
+        violations = sum(1 for cert in notify_certs if cert.get("policy_violations"))
+        log(f"  policy violations: {violations}/{len(notify_certs)}")
+    return notify_certs
+
+
+def _store_policy_results(certs, new_by_id, notify_certs):
+    stored = dict(certs)
+    for cert_id, cert in zip(new_by_id, notify_certs):
+        if "policy_violations" in cert:
+            stored[cert_id] = copy.deepcopy(cert)
+    return stored
+
+
 def _test_notify(config, notifier):
     domain = config.test_notify_domain
     validate_domain(domain, source="CTWATCH_TEST_NOTIFY_DOMAIN")
@@ -188,7 +201,7 @@ def run(config):
     fetcher = plugins.load_plugin("fetchers", config.fetcher, FETCHER_FUNCTIONS)
     storage = plugins.load_plugin("storages", config.storage, STORAGE_FUNCTIONS)
 
-    domains = _read_domains(config.domains_file)
+    policies = load_policy(config.policy_file)
     storage.restore(config)
     state = _load_state(config.state_file)
 
@@ -196,7 +209,8 @@ def run(config):
     if prepare:
         prepare(config)
 
-    for domain in domains:
+    for policy in policies:
+        domain = policy["domain"]
         log(f"Checking {domain}")
         try:
             certs = fetcher.fetch_domain_certs(domain, config)
@@ -206,23 +220,34 @@ def run(config):
 
         _clear_fetch_failure(domain, config, state, notifier)
         entry = state["domains"].get(domain)
+        stored_certs = certs
         if entry is not None:
-            new_certs = _new_certificates(entry.get("certs"), certs)
-            log(f"  {len(new_certs)} new certificate(s)")
-            if new_certs:
+            new_by_id = _new_certificates(entry.get("certs"), certs)
+            log(f"  {len(new_by_id)} new certificate(s)")
+            if new_by_id:
+                notify_certs = _prepare_notify_certs(policy, list(new_by_id.values()))
+                stored_certs = _store_policy_results(certs, new_by_id, notify_certs)
                 try:
-                    notifier.notify_domain(domain, new_certs, config)
+                    notifier.notify_domain(domain, notify_certs, config)
                 except CtwatchError:
                     _persist(config, state, storage)
                     raise
         else:
-            baseline_certs = _new_certificates(None, certs) if config.notify_baseline else []
-            if baseline_certs:
+            baseline_by_id = (
+                _new_certificates(None, certs) if config.notify_baseline else {}
+            )
+            if baseline_by_id:
                 log(
-                    f"  no previous state; notifying {len(baseline_certs)} baseline certificate(s)"
+                    f"  no previous state; notifying {len(baseline_by_id)} baseline certificate(s)"
+                )
+                notify_certs = _prepare_notify_certs(
+                    policy, list(baseline_by_id.values())
+                )
+                stored_certs = _store_policy_results(
+                    certs, baseline_by_id, notify_certs
                 )
                 try:
-                    notifier.notify_domain(domain, baseline_certs, config)
+                    notifier.notify_domain(domain, notify_certs, config)
                 except CtwatchError:
                     _persist(config, state, storage)
                     raise
@@ -233,7 +258,7 @@ def run(config):
         now = datetime.now(timezone.utc)
         state["domains"][domain] = {
             "checked_at": utc_now(),
-            "certs": _merge_certs(prev_certs, certs, now),
+            "certs": _merge_certs(prev_certs, stored_certs, now),
         }
         _persist(config, state, storage)
 

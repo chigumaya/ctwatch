@@ -34,18 +34,26 @@ class CtwatchTest(unittest.TestCase):
             "CTWATCH_SLACK_WEBHOOK_URL": f"{self.server.base_url}/slack",
             "CTWATCH_GITHUB_TOKEN": "test-token",
             "CTWATCH_REPO": "owner/repo",
-            "CTWATCH_DOMAINS_FILE": str(self.tmp / "domains.txt"),
+            "CTWATCH_POLICY_FILE": str(self.tmp / "policy.py"),
             "CTWATCH_STATE_FILE": str(self.tmp / "state" / "certs.json"),
             "CTWATCH_MAX_RETRIES": "1",
             "CTWATCH_NOTIFIER": "github-issue",
             "CTWATCH_FEED_FILE": str(self.tmp / "ctwatch.atom"),
             "CTWATCH_NOTIFY_BASELINE": "false",
         }
-        self.write_domains(["example.com"])
+        self.write_policy(["example.com"])
 
-    def write_domains(self, domains):
-        lines = ["# test domains"] + list(domains)
-        (self.tmp / "domains.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    def write_policy(self, domains):
+        entries = []
+        for item in domains:
+            if isinstance(item, str):
+                entries.append({"domain": item})
+            else:
+                entries.append(item)
+        data = {"version": 1, "domains": entries}
+        (self.tmp / "policy.py").write_text(
+            "# test policy\n" + repr(data) + "\n", encoding="utf-8"
+        )
 
     def run_ctwatch(self, expect=0, args=None, **env):
         full_env = dict(self.base_env)
@@ -98,11 +106,13 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(self.mock.comments[0]["issue"], issue["number"])
         self.assertIn("cert-2", self.mock.comments[0]["body"])
         self.assertIn("https://ctlogs.dev/cert/cert-2", self.mock.comments[0]["body"])
+        self.assertIn("policy.py", issue["body"])
+        self.assertNotIn(str(self.tmp), issue["body"])
 
     def test_new_domain_is_baseline_without_notification(self):
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
         self.mock.ctlogs["other.example"] = [make_cert("cert-x", "other.example")]
-        self.write_domains(["example.com", "other.example"])
+        self.write_policy(["example.com", "other.example"])
         self.run_ctwatch()
 
         self.assertEqual(self.mock.issues, [])
@@ -216,7 +226,7 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(self.mock.comments[0]["issue"], 3)
 
     def test_ctlogs_pagination(self):
-        self.write_domains(["paged.example.com"])
+        self.write_policy(["paged.example.com"])
         self.mock.paged["paged.example.com"] = {
             "": {
                 "rows": [make_cert("cert-a", "paged.example.com")],
@@ -324,8 +334,8 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(len(self.mock.comments), 1)
         self.assertIn("test-notify-", self.mock.comments[0]["body"])
 
-    def test_test_notify_slack_without_github_or_domains_or_state(self):
-        (self.tmp / "domains.txt").unlink()
+    def test_test_notify_slack_without_github_or_policy_or_state(self):
+        (self.tmp / "policy.py").unlink()
         self.run_ctwatch(
             CTWATCH_TEST_NOTIFY="true",
             CTWATCH_NOTIFIER="slack-webhook",
@@ -392,7 +402,7 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("cert-1", self.state_json()["domains"]["example.com"]["certs"])
 
     def test_fetch_failure_saves_previous_domains_state(self):
-        self.write_domains(["example.com", "fail.example.com"])
+        self.write_policy(["example.com", "fail.example.com"])
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
         self.mock.ctlogs_fail.add("fail.example.com")
 
@@ -487,7 +497,7 @@ class CtwatchTest(unittest.TestCase):
         self.assertEqual(len(self.mock.slack), 1)
 
     def test_notify_failure_keeps_unsent_domain_unnotified(self):
-        self.write_domains(["a.example.com", "b.example.com"])
+        self.write_policy(["a.example.com", "b.example.com"])
         self.mock.ctlogs["a.example.com"] = [make_cert("cert-a1", "a.example.com")]
         self.mock.ctlogs["b.example.com"] = [make_cert("cert-b1", "b.example.com")]
         self.run_ctwatch()
@@ -514,7 +524,7 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("cert-b2", self.state_json()["domains"]["b.example.com"]["certs"])
 
     def test_invalid_domain_is_rejected(self):
-        self.write_domains(["-bad.example"])
+        self.write_policy(["-bad.example"])
         proc = self.run_ctwatch(expect=1)
 
         self.assertIn("invalid domain", proc.stderr)
@@ -554,20 +564,261 @@ class CtwatchTest(unittest.TestCase):
 
         self.assertIn("CTWATCH_SLACK_WEBHOOK_URL", proc.stderr)
 
-    def test_empty_domains_saves_empty_state(self):
-        self.write_domains([])
-        self.run_ctwatch()
+    def test_empty_policy_is_error(self):
+        self.write_policy([])
+        proc = self.run_ctwatch(expect=1)
 
-        self.assertEqual(self.state_json(), {"domains": {}})
+        self.assertIn("domains must not be empty", proc.stderr)
+        self.assertFalse(Path(self.base_env["CTWATCH_STATE_FILE"]).exists())
 
-    def test_domain_line_normalization(self):
-        (self.tmp / "domains.txt").write_text(
-            "  Example.COM. # comment\n\n", encoding="utf-8"
-        )
+    def test_policy_domain_normalization(self):
+        self.write_policy(["  Example.COM. "])
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
         self.run_ctwatch()
 
         self.assertIn("example.com", self.state_json()["domains"])
+
+    def test_policy_compliant_new_cert_is_notified_with_status(self):
+        self.write_policy(
+            [
+                {
+                    "domain": "example.com",
+                    "issuers": ["Test CA"],
+                    "sans": ["example.com"],
+                }
+            ]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch()
+
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertNotIn("ポリシー違反", body)
+        self.assertIn("ポリシー: 適合", body)
+        cert = self.state_json()["domains"]["example.com"]["certs"]["cert-2"]
+        self.assertEqual(cert["policy_violations"], [])
+
+    def test_policy_violation_is_reported(self):
+        self.write_policy(
+            [
+                {
+                    "domain": "example.com",
+                    "issuers": ["Test CA"],
+                    "sans": ["example.com", "*.example.com"],
+                }
+            ]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        violating = make_cert("cert-2", "example.com")
+        violating["issuer"] = "Unknown CA"
+        violating["matches"] = [
+            "example.com",
+            "dev.example.com",
+            "other.example.net",
+        ]
+        self.mock.ctlogs["example.com"].append(violating)
+        self.run_ctwatch()
+
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertIn("## 新しい証明書を検出（ポリシー違反）", body)
+        self.assertIn("issuer が許可されていません", body)
+        self.assertIn("SAN が許可されていません: dev.example.com", body)
+        self.assertNotIn("SAN が許可されていません: other.example.net", body)
+
+    def test_policy_baseline_notification_has_violations(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+
+        self.run_ctwatch(CTWATCH_NOTIFY_BASELINE=None)
+
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertIn("## 新しい証明書を検出（ポリシー違反）", body)
+        self.assertIn("issuer が許可されていません", body)
+        cert = self.state_json()["domains"]["example.com"]["certs"]["cert-1"]
+        self.assertEqual(cert["policy_violations"], [{"code": "issuer_not_allowed"}])
+
+    def test_null_notifier_stores_policy_violations_in_state(self):
+        self.write_policy(
+            [
+                {
+                    "domain": "example.com",
+                    "issuers": ["Test CA"],
+                    "sans": ["example.com"],
+                }
+            ]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        env = {
+            "CTWATCH_NOTIFIER": "null",
+            "CTWATCH_GITHUB_TOKEN": None,
+            "CTWATCH_REPO": None,
+        }
+        self.run_ctwatch(**env)
+
+        violating = make_cert("cert-2", "example.com")
+        violating["issuer"] = "Unknown CA"
+        violating["matches"] = ["example.com", "dev.example.com"]
+        self.mock.ctlogs["example.com"].append(violating)
+        self.run_ctwatch(**env)
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertNotIn("policy_violations", certs["cert-1"])
+        expected = [
+            {"code": "issuer_not_allowed"},
+            {"code": "san_not_allowed", "san": "dev.example.com"},
+        ]
+        self.assertEqual(certs["cert-2"]["policy_violations"], expected)
+
+        self.run_ctwatch(**env)
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], expected)
+
+    def test_policy_results_are_preserved_after_policy_change(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch()
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], [{"code": "issuer_not_allowed"}])
+
+        self.write_policy(["example.com"])
+        self.mock.ctlogs["example.com"].append(make_cert("cert-3", "example.com"))
+        self.run_ctwatch()
+
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], [{"code": "issuer_not_allowed"}])
+        self.assertNotIn("policy_violations", certs["cert-3"])
+
+    def test_policy_violation_not_persisted_when_notification_fails(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.mock.comments_fail_after = 0
+        self.run_ctwatch(expect=1)
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertNotIn("cert-2", certs)
+
+        self.mock.comments_fail_after = None
+        self.run_ctwatch()
+        certs = self.state_json()["domains"]["example.com"]["certs"]
+        self.assertEqual(certs["cert-2"]["policy_violations"], [{"code": "issuer_not_allowed"}])
+
+    def test_slack_policy_compliant_message(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Test CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        slack_env = {
+            "CTWATCH_NOTIFIER": "slack-webhook",
+            "CTWATCH_GITHUB_TOKEN": None,
+            "CTWATCH_REPO": None,
+        }
+        self.run_ctwatch(**slack_env)
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch(**slack_env)
+
+        self.assertEqual(len(self.mock.slack), 1)
+        text = self.mock.slack[0]["text"]
+        self.assertNotIn("ポリシー違反", text)
+        self.assertIn("ポリシー: 適合", text)
+
+    def test_policy_allow_certificates_false_flags_new_cert(self):
+        self.write_policy(
+            [{"domain": "example.com", "allow_certificates": False}]
+        )
+        self.run_ctwatch()
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.assertEqual(len(self.mock.comments), 1)
+        self.assertIn(
+            "証明書の発行は許可されていません",
+            self.mock.comments[0]["body"],
+        )
+        cert = self.state_json()["domains"]["example.com"]["certs"]["cert-1"]
+        self.assertEqual(
+            cert["policy_violations"],
+            [{"code": "certificates_not_allowed"}],
+        )
+
+    def test_policy_change_does_not_recheck_existing_certs(self):
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        self.run_ctwatch()
+
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.run_ctwatch()
+        self.assertEqual(self.mock.comments, [])
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch()
+
+        self.assertEqual(len(self.mock.comments), 1)
+        body = self.mock.comments[0]["body"]
+        self.assertIn("cert-2", body)
+        self.assertNotIn("cert-1", body)
+        self.assertIn("issuer が許可されていません", body)
+
+    def test_slack_policy_violation_message(self):
+        self.write_policy(
+            [{"domain": "example.com", "issuers": ["Other CA"]}]
+        )
+        self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
+        slack_env = {
+            "CTWATCH_NOTIFIER": "slack-webhook",
+            "CTWATCH_GITHUB_TOKEN": None,
+            "CTWATCH_REPO": None,
+        }
+        self.run_ctwatch(**slack_env)
+
+        self.mock.ctlogs["example.com"].append(make_cert("cert-2", "example.com"))
+        self.run_ctwatch(**slack_env)
+
+        self.assertEqual(len(self.mock.slack), 1)
+        text = self.mock.slack[0]["text"]
+        self.assertIn("新しい証明書を検出（ポリシー違反）", text)
+        self.assertIn("ポリシー違反:", text)
+        self.assertIn("issuer が許可されていません", text)
+
+    def test_invalid_policy_is_rejected_before_fetch(self):
+        (self.tmp / "policy.py").write_text(
+            '{"version": 1, "domains": [{"domain": "example.com", "issuer": ["Test CA"]}]}',
+            encoding="utf-8",
+        )
+
+        proc = self.run_ctwatch(expect=1)
+
+        self.assertIn("ERROR: unknown key", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(self.mock.ctlogs_requests, [])
+        self.assertFalse(Path(self.base_env["CTWATCH_STATE_FILE"]).exists())
+
+    def test_missing_policy_file_is_rejected(self):
+        (self.tmp / "policy.py").unlink()
+
+        proc = self.run_ctwatch(expect=1)
+
+        self.assertIn("ERROR: policy file not found", proc.stderr)
+        self.assertEqual(self.mock.ctlogs_requests, [])
 
     def test_transient_empty_response_keeps_known_certs(self):
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
@@ -665,7 +916,7 @@ class CtwatchTest(unittest.TestCase):
         self.assertIn("State saved to", proc.stderr)
 
     def test_duplicate_domains_are_fetched_once(self):
-        self.write_domains(["example.com", "EXAMPLE.COM."])
+        self.write_policy(["example.com", "EXAMPLE.COM."])
         self.mock.ctlogs["example.com"] = [make_cert("cert-1", "example.com")]
 
         proc = self.run_ctwatch()

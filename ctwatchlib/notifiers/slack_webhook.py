@@ -1,15 +1,36 @@
 from .. import http
 from ..common import cert_url, log, utc_now
 from ..errors import ConfigError, CtwatchError, HttpError
+from ..policy import format_violation
 
 
 def _escape(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _policy_lines(cert):
+    violations = cert.get("policy_violations")
+    if violations is None:
+        return []
+    if not violations:
+        return ["  ポリシー: 適合"]
+    lines = ["  ポリシー違反:"]
+    lines.extend(
+        f"    - {_escape(format_violation(violation))}"
+        for violation in violations
+    )
+    return lines
+
+
 def format_message(domain, new_certs):
+    has_violations = any(cert.get("policy_violations") for cert in new_certs)
+    title = (
+        "*[ctwatch] 新しい証明書を検出（ポリシー違反）*"
+        if has_violations
+        else "*[ctwatch] 新しい証明書を検出*"
+    )
     lines = [
-        "*[ctwatch] 新しい証明書を検出*",
+        title,
         f"ドメイン: `{_escape(domain)}`",
         f"検出時刻: {utc_now()}",
         "",
@@ -31,6 +52,7 @@ def format_message(domain, new_certs):
         url = cert_url(cert)
         if url:
             lines.append(f"  {_escape(url)}")
+        lines.extend(_policy_lines(cert))
     return "\n".join(lines)
 
 

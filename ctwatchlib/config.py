@@ -47,7 +47,7 @@ class Config:
     fetcher: str
     storage: str
     notifier: str
-    domains_file: Path
+    policy_file: Path
     state_file: Path
     api_base: str
     api_key: str
@@ -69,6 +69,10 @@ class Config:
     @classmethod
     def from_env(cls, env=None):
         e = os.environ if env is None else env
+        if e.get("CTWATCH_DOMAINS_FILE"):
+            raise ConfigError(
+                "CTWATCH_DOMAINS_FILE has been removed; use CTWATCH_POLICY_FILE"
+            )
 
         max_pages = _env_int(e, "CTWATCH_MAX_PAGES", 10)
         max_retries = _env_int(e, "CTWATCH_MAX_RETRIES", 4)
@@ -84,7 +88,7 @@ class Config:
             fetcher=_env(e, "CTWATCH_FETCHER", "") or "ctlogs-dev",
             storage=_env(e, "CTWATCH_STORAGE", "") or "localfile",
             notifier=_env(e, "CTWATCH_NOTIFIER", "") or "atom-feed",
-            domains_file=Path(_env(e, "CTWATCH_DOMAINS_FILE", "") or "domains.txt"),
+            policy_file=Path(_env(e, "CTWATCH_POLICY_FILE", "") or "policy.py"),
             state_file=Path(_env(e, "CTWATCH_STATE_FILE", "") or "state/certs.json"),
             api_base=(_env(e, "CTWATCH_API_BASE", "") or "https://api.ctlogs.dev").rstrip("/"),
             api_key=_env(e, "CTWATCH_API_KEY", ""),
