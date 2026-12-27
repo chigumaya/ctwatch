@@ -388,13 +388,13 @@ githubの公式slack bot を通知先チャンネルに招待し、リポジト�
         uses: actions/checkout@v4
         with:
           repository: chigumaya/ctwatch
-          ref: main
+          ref: v0.1
           path: ctwatch
 ```
 
 スクリプトを取得するリポジトリを`repository:`で、タグやコミットSHAを`ref:`で指定する。
 
-この例のままだと `chigumaya/ctwatch` の更新に自動で追従してしまうので、避けたい場合はSHA固定を推奨。
+この例のままだと `chigumaya/ctwatch` にバグ修正があったり機能追加があったりしても追従しないので適宜更新する必要がある。`ref: main`にすると最新のものに自動で追従するが、意図しないタイミングで更新されることがあるので注意すること。
 
 #### 通知設定
 

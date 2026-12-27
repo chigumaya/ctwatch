@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: chigumaya/ctwatch
-          ref: main
+          ref: v0.1
           path: ctwatch
 
       - name: Checkout monitor repository
